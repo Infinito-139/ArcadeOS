@@ -99,16 +99,37 @@ boolean CMenuManager::HandleEvent(const TInputEvent *pEvent)
         }
     }
 
-    // Gamepad: somente eventos de pressionamento.
+    // Direcional digital de gamepads genericos: eventos HAT.
+    if (pEvent->type == InputHat)
+    {
+        if (m_Page != MenuPageMain)
+        {
+            return FALSE;
+        }
+
+        switch (pEvent->value)
+        {
+        case 0: // Cima
+            MoveSelection(-1);
+            return TRUE;
+
+        case 4: // Baixo
+            MoveSelection(1);
+            return TRUE;
+
+        default:
+            break;
+        }
+    }
+
+    // Gamepad generico: codigos de botoes identificados no controle.
     if (pEvent->type == InputButtonDown)
     {
         unsigned Button = pEvent->code;
 
         if (m_Page != MenuPageMain)
         {
-            if (Button == GamePadButtonCircle ||
-                Button == GamePadButtonB ||
-                Button == GamePadButtonSelect)
+            if (Button == 0x2 || Button == 0x400)
             {
                 GoBack();
                 return TRUE;
@@ -117,28 +138,13 @@ boolean CMenuManager::HandleEvent(const TInputEvent *pEvent)
             return FALSE;
         }
 
-        if (Button == GamePadButtonUp)
-        {
-            MoveSelection(-1);
-            return TRUE;
-        }
-
-        if (Button == GamePadButtonDown)
-        {
-            MoveSelection(1);
-            return TRUE;
-        }
-
-        if (Button == GamePadButtonCross ||
-            Button == GamePadButtonA ||
-            Button == GamePadButtonStart)
+        if (Button == 0x1 || Button == 0x800)
         {
             ConfirmSelection();
             return TRUE;
         }
 
-        if (Button == GamePadButtonCircle ||
-            Button == GamePadButtonB)
+        if (Button == 0x2)
         {
             GoBack();
             return TRUE;
