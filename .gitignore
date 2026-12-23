@@ -1,0 +1,17 @@
+# Arquivos gerados durante a compilação
+*.o
+*.d
+*.elf
+*.img
+*.lst
+*.map
+
+# Arquivos temporários do ArcadeOS
+arcadeos/m_*
+
+# Backups locais
+arcadeos-backup-*/
+
+# Configurações locais de editores
+.vscode/
+.idea/

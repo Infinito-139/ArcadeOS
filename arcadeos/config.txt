@@ -1,0 +1,9 @@
+arm_64bit=0
+kernel=kernel8-32.img
+
+disable_overscan=1
+hdmi_force_hotplug=1
+hdmi_group=2
+hdmi_mode=4
+
+gpu_mem=64
