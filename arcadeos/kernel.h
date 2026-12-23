@@ -20,6 +20,7 @@
 
 #include "input/inputmanager.h"
 #include "menu/menumanager.h"
+#include "zipreader.h"
 
 #define MAX_GAMEPADS 2
 
@@ -105,6 +106,11 @@ private:
 
     TDiagnosticLine m_DiagnosticLines[5];
     unsigned m_nDiagnosticCount;
+    boolean m_bZipInspected;
+    boolean m_bZipValid;
+    unsigned m_nZipEntries;
+
+
 
     volatile TShutdownMode m_ShutdownMode;
 

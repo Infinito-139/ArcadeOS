@@ -3,7 +3,8 @@ CIRCLEHOME = ../circle
 OBJS = main.o \
        kernel.o \
        input/inputmanager.o \
-       menu/menumanager.o
+       menu/menumanager.o \
+       zipreader.o
 
 LIBS = $(CIRCLEHOME)/addon/fatfs/libfatfs.a \
        $(CIRCLEHOME)/addon/SDCard/libsdcard.a \

@@ -1,4 +1,5 @@
 #include "kernel.h"
+#include "zipreader.h"
 
 #include <circle/string.h>
 #include <circle/util.h>
@@ -7,6 +8,145 @@
 static const char FromKernel[] = "ArcadeOS";
 
 CKernel *CKernel::s_pThis = 0;
+
+static TZipInventory s_ZipInventory;
+
+static boolean ZipTextEquals(const char *pLeft, const char *pRight)
+{
+    if (pLeft == 0 || pRight == 0)
+        return FALSE;
+
+    while (*pLeft != '\0' && *pRight != '\0')
+    {
+        if (*pLeft != *pRight)
+            return FALSE;
+
+        pLeft++;
+        pRight++;
+    }
+
+    return *pLeft == *pRight;
+}
+
+struct TZipTestContext
+{
+    unsigned nBytes;
+};
+
+static boolean CountZipData(
+    void *pContext,
+    const BYTE *pData,
+    unsigned nSize)
+{
+    if (pContext == 0 || (nSize > 0 && pData == 0))
+        return FALSE;
+
+    TZipTestContext *pTest =
+        (TZipTestContext *) pContext;
+
+    if (nSize > 0xFFFFFFFFu - pTest->nBytes)
+        return FALSE;
+
+    pTest->nBytes += nSize;
+
+    return TRUE;
+}
+
+static void RunStoredZipExtractionTest(CLogger *pLogger)
+{
+    if (pLogger == 0)
+        return;
+
+    unsigned FileIndex = ZIP_INVENTORY_MAX_FILES;
+
+    for (unsigned i = 0; i < s_ZipInventory.nFileCount; i++)
+    {
+        if (ZipTextEquals(
+                s_ZipInventory.Files[i].Path,
+                "SD:/roms/stored-test.zip"))
+        {
+            FileIndex = i;
+            break;
+        }
+    }
+
+    if (FileIndex >= s_ZipInventory.nFileCount)
+    {
+        pLogger->Write(
+            FromKernel,
+            LogWarning,
+            "ZIP STORED TEST: archive not found");
+
+        return;
+    }
+
+    unsigned EntryIndex = ZIP_INVENTORY_MAX_ENTRIES;
+
+    for (unsigned i = 0; i < s_ZipInventory.nEntryCount; i++)
+    {
+        const TZipEntryRecord *pEntry =
+            &s_ZipInventory.Entries[i];
+
+        if (pEntry->nFileIndex == FileIndex
+            && ZipTextEquals(pEntry->Name, "stored-test.txt"))
+        {
+            EntryIndex = i;
+            break;
+        }
+    }
+
+    if (EntryIndex >= s_ZipInventory.nEntryCount)
+    {
+        pLogger->Write(
+            FromKernel,
+            LogWarning,
+            "ZIP STORED TEST: entry not found");
+
+        return;
+    }
+
+    const TZipEntryRecord *pEntry =
+        &s_ZipInventory.Entries[EntryIndex];
+
+    if (pEntry->UncompressedSize != 72
+        || pEntry->CRC32 != 0xEE6439F7)
+    {
+        pLogger->Write(
+            FromKernel,
+            LogWarning,
+            "ZIP STORED TEST: unexpected metadata");
+
+        return;
+    }
+
+    CZipReader ZipReader(pLogger);
+
+    TZipTestContext Context;
+    Context.nBytes = 0;
+
+    boolean bExtracted = ZipReader.ExtractStored(
+        &s_ZipInventory,
+        EntryIndex,
+        CountZipData,
+        &Context);
+
+    if (bExtracted && Context.nBytes == 72)
+    {
+        pLogger->Write(
+            FromKernel,
+            LogNotice,
+            "ZIP STORED TEST: PASS bytes=%u",
+            Context.nBytes);
+    }
+    else
+    {
+        pLogger->Write(
+            FromKernel,
+            LogError,
+            "ZIP STORED TEST: FAIL bytes=%u",
+            Context.nBytes);
+    }
+}
 
 CKernel::CKernel(void)
 :
@@ -17,9 +157,16 @@ CKernel::CKernel(void)
     m_EMMC(&m_Interrupt, &m_Timer, &m_ActLED),
     m_pKeyboard(0),
     m_nDiagnosticCount(0),
+    m_bZipInspected(FALSE),
+    m_bZipValid(FALSE),
+    m_nZipEntries(0),
     m_ShutdownMode(ShutdownNone)
 {
     s_pThis = this;
+
+    s_ZipInventory.nFileCount = 0;
+    s_ZipInventory.nEntryCount = 0;
+    s_ZipInventory.bTruncated = FALSE;
 
     for (unsigned i = 0; i < MAX_GAMEPADS; i++)
     {
@@ -98,6 +245,8 @@ TShutdownMode CKernel::Run(void)
                 "FAT filesystem mounted on SD:");
 
             ListRootDirectory();
+
+            RunStoredZipExtractionTest(&m_Logger);
         }
         else
         {
@@ -431,7 +580,92 @@ void CKernel::ScanDirectory(
             (*pDirectories)++;
 
         if (bIsZip)
+        {
             (*pZipFiles)++;
+
+            const unsigned ZIP_PATH_SIZE = 512;
+            char ZipPath[ZIP_PATH_SIZE];
+            unsigned PathLength = 0;
+            boolean bPathValid = TRUE;
+
+            while (pPath[PathLength] != '\0')
+            {
+                if (PathLength >= ZIP_PATH_SIZE - 1)
+                {
+                    bPathValid = FALSE;
+                    break;
+                }
+
+                ZipPath[PathLength] = pPath[PathLength];
+                PathLength++;
+            }
+
+            if (bPathValid &&
+                PathLength > 0 &&
+                ZipPath[PathLength - 1] != '/')
+            {
+                if (PathLength >= ZIP_PATH_SIZE - 1)
+                    bPathValid = FALSE;
+                else
+                    ZipPath[PathLength++] = '/';
+            }
+
+            for (unsigned i = 0;
+                 bPathValid && FileInfo.fname[i] != '\0';
+                 i++)
+            {
+                if (PathLength >= ZIP_PATH_SIZE - 1)
+                {
+                    bPathValid = FALSE;
+                    break;
+                }
+
+                ZipPath[PathLength++] = FileInfo.fname[i];
+            }
+
+            if (bPathValid)
+            {
+                ZipPath[PathLength] = '\0';
+
+                CZipReader ZipReader(&m_Logger);
+                m_nZipEntries = 0;
+
+                if (s_ZipInventory.nFileCount <
+                    ZIP_INVENTORY_MAX_FILES)
+                {
+                    unsigned FileIndex =
+                        s_ZipInventory.nFileCount;
+
+                    m_bZipValid = ZipReader.Inspect(
+                        ZipPath,
+                        &m_nZipEntries,
+                        &s_ZipInventory,
+                        FileIndex);
+
+                    s_ZipInventory.nFileCount++;
+                }
+                else
+                {
+                    s_ZipInventory.bTruncated = TRUE;
+                    m_bZipValid = FALSE;
+
+                    m_Logger.Write(
+                        FromKernel,
+                        LogWarning,
+                        "ZIP inventory file capacity reached");
+                }
+
+                m_bZipInspected = TRUE;
+            }
+            else
+            {
+                m_Logger.Write(
+                    FromKernel,
+                    LogWarning,
+                    "ZIP path too long: %s",
+                    FileInfo.fname);
+            }
+        }
 
         if (*pDisplayed < nMaxVisible)
         {
@@ -539,6 +773,14 @@ void CKernel::ListRootDirectory(void)
         "----------------------------------------\n";
 
     m_Screen.Write(Header, sizeof(Header) - 1);
+
+    s_ZipInventory.nFileCount = 0;
+    s_ZipInventory.nEntryCount = 0;
+    s_ZipInventory.bTruncated = FALSE;
+
+    m_bZipInspected = FALSE;
+    m_bZipValid = FALSE;
+    m_nZipEntries = 0;
 
     unsigned nTotal = 0;
     unsigned nDirectories = 0;
@@ -654,10 +896,10 @@ void CKernel::RenderDiagnostics(void)
     unsigned nRows = m_Screen.GetRows();
     unsigned nColumns = m_Screen.GetColumns();
 
-    if (nRows < 6 || nColumns == 0)
+    if (nRows < 7 || nColumns == 0)
         return;
 
-    unsigned nStartRow = nRows - 5;
+    unsigned nStartRow = nRows - 6;
 
     static const char Position[] = ";1H\033[K";
 
@@ -671,7 +913,7 @@ void CKernel::RenderDiagnostics(void)
     unsigned nRemaining = nColumns;
     WriteDiagnosticPart(m_Screen, Header, &nRemaining);
 
-    for (unsigned i = 0; i < 5; i++)
+    for (unsigned i = 0; i < 4; i++)
     {
         m_Screen.Write("\033[", 2);
         WriteUnsigned(&m_Screen, nStartRow + i + 1);
@@ -715,6 +957,26 @@ void CKernel::RenderDiagnostics(void)
         WriteDiagnosticPart(m_Screen, pLine->Source, &nRemaining);
         WriteDiagnosticPart(m_Screen, ": ", &nRemaining);
         WriteDiagnosticPart(m_Screen, pLine->Message, &nRemaining);
+    }
+
+    m_Screen.Write("\033[", 2);
+    WriteUnsigned(&m_Screen, nRows);
+    m_Screen.Write(Position, sizeof(Position) - 1);
+
+    nRemaining = nColumns;
+
+    if (!m_bZipInspected)
+    {
+        WriteDiagnosticPart(m_Screen, "ZIP: NOT INSPECTED", &nRemaining);
+    }
+    else if (m_bZipValid)
+    {
+        WriteDiagnosticPart(m_Screen, "ZIP: VALID - entries: ", &nRemaining);
+        WriteUnsigned(&m_Screen, m_nZipEntries);
+    }
+    else
+    {
+        WriteDiagnosticPart(m_Screen, "ZIP: INVALID", &nRemaining);
     }
 }
 
