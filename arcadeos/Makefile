@@ -9,9 +9,11 @@ DEFINE += -DARCADEOS_HAS_MAME2003PLUS
 
 OBJS = main.o \
        kernel.o \
+       configmanager.o \
        input/inputmanager.o \
        menu/menumanager.o \
        audio/audiomanager.o \
+       video/video_worker.o \
        retro/retro_host.o \
        retro/test_core.o \
        retro/mame2003plus_core.o \
@@ -36,9 +38,11 @@ CIRCLEHOME = ../circle
 
 OBJS = main.o \
        kernel.o \
+       configmanager.o \
        input/inputmanager.o \
        menu/menumanager.o \
        audio/audiomanager.o \
+       video/video_worker.o \
        retro/retro_host.o \
        retro/test_core.o \
        inflate.o \

@@ -1,5 +1,5 @@
 arm_64bit=0
-arm_freq=1000
+arm_freq=1200
 kernel=kernel8-32.img
 
 disable_overscan=1

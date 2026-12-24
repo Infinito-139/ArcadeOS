@@ -21,6 +21,8 @@ CMenuManager::CMenuManager(void)
     m_pLaunchGame(0),
     m_pLaunchContext(0),
     m_pLaunchGameContext(0),
+    m_pSettingsChanged(0),
+    m_pSettingsChangedContext(0),
     m_pAudio(0),
     m_pRetroHost(0),
     m_bHasVerifyResult(FALSE),
@@ -69,6 +71,14 @@ void CMenuManager::SetLaunchGameCallback(
 {
     m_pLaunchGame = pCallback;
     m_pLaunchGameContext = pContext;
+}
+
+void CMenuManager::SetSettingsChangedCallback(
+    TSettingsChangedCallback pCallback,
+    void *pContext)
+{
+    m_pSettingsChanged = pCallback;
+    m_pSettingsChangedContext = pContext;
 }
 
 unsigned CMenuManager::GetGameListCount(void) const
@@ -255,9 +265,9 @@ void CMenuManager::MoveSelection(int nDirection)
     if (m_Page == MenuPageSettings)
     {
         if (nDirection < 0)
-            m_SettingsSelection = (m_SettingsSelection == 0) ? 3 : m_SettingsSelection - 1;
+            m_SettingsSelection = (m_SettingsSelection == 0) ? 4 : m_SettingsSelection - 1;
         else
-            m_SettingsSelection = (m_SettingsSelection == 3) ? 0 : m_SettingsSelection + 1;
+            m_SettingsSelection = (m_SettingsSelection == 4) ? 0 : m_SettingsSelection + 1;
         return;
     }
 
@@ -327,20 +337,34 @@ void CMenuManager::ChangePage(int nDirection)
 
 void CMenuManager::ToggleSetting(void)
 {
+    boolean bChanged = FALSE;
+
     if (m_SettingsSelection == 0 && m_pAudio != 0)
     {
         TAudioOutput Next = (m_pAudio->GetOutput() == AudioOutputHDMI)
             ? AudioOutputPWM : AudioOutputHDMI;
         m_pAudio->SetOutput(Next);
+        bChanged = TRUE;
     }
     else if (m_SettingsSelection == 1 && m_pAudio != 0)
     {
         m_pAudio->SetMuted(!m_pAudio->IsMuted());
+        bChanged = TRUE;
     }
     else if (m_SettingsSelection == 3 && m_pRetroHost != 0)
     {
         m_pRetroHost->SetSwapRB(!m_pRetroHost->GetSwapRB());
+        bChanged = TRUE;
     }
+    else if (m_SettingsSelection == 4 && m_pRetroHost != 0)
+    {
+        unsigned nNext = ((unsigned) m_pRetroHost->GetVideoFilter() + 1u) % VideoFilterCount;
+        m_pRetroHost->SetVideoFilter((TVideoFilter) nNext);
+        bChanged = TRUE;
+    }
+
+    if (bChanged && m_pSettingsChanged != 0)
+        m_pSettingsChanged(m_pSettingsChangedContext);
 }
 
 void CMenuManager::ConfirmSelection(void)
@@ -860,33 +884,36 @@ void CMenuManager::RenderSettingsPage(
 
     const char *pColorOrder = (m_pRetroHost != 0 && m_pRetroHost->GetSwapRB())
         ? "BGR565 (R<->B)" : "RGB565 (Padrao)";
+    const char *pFilterName = (m_pRetroHost != 0)
+        ? m_pRetroHost->GetVideoFilterName() : "Indisponivel";
 
-    const char *Labels[4] =
+    const char *Labels[5] =
     {
         "Saida de Audio",
         "Estado do Som",
         "Testar Audio (Chime)",
-        "Ordem de Cores (Jogo)"
+        "Ordem de Cores (Jogo)",
+        "Filtro de Video"
     };
-    const char *Values[4] = { pOutName, pMuteText, pTestText, pColorOrder };
+    const char *Values[5] = { pOutName, pMuteText, pTestText, pColorOrder, pFilterName };
 
-    unsigned nRowY = nY + 38;
-    for (unsigned i = 0; i < 4; i++)
+    unsigned nRowY = nY + 32;
+    for (unsigned i = 0; i < 5; i++)
     {
         boolean bSelected = (i == m_SettingsSelection);
         if (bSelected)
         {
-            Graphics.DrawRect(nX + 18, nRowY, nW - 36, 36, UI_COLOR_SELECT_BG);
-            Graphics.DrawRect(nX + 18, nRowY, 4, 36, UI_COLOR_ACCENT);
+            Graphics.DrawRect(nX + 18, nRowY, nW - 36, 32, UI_COLOR_SELECT_BG);
+            Graphics.DrawRect(nX + 18, nRowY, 4, 32, UI_COLOR_ACCENT);
         }
         else
         {
-            Graphics.DrawRectOutline(nX + 18, nRowY, nW - 36, 36, UI_COLOR_BORDER);
+            Graphics.DrawRectOutline(nX + 18, nRowY, nW - 36, 32, UI_COLOR_BORDER);
         }
 
         Graphics.DrawText(
             nX + 34,
-            nRowY + 10,
+            nRowY + 8,
             bSelected ? UI_COLOR_TEXT : UI_COLOR_TEXT_DIM,
             Labels[i]);
 
@@ -896,12 +923,12 @@ void CMenuManager::RenderSettingsPage(
 
         Graphics.DrawText(
             nX + nW - 34,
-            nRowY + 10,
+            nRowY + 8,
             ValColor,
             Values[i],
             C2DGraphics::AlignRight);
 
-        nRowY += 44;
+        nRowY += 38;
     }
 
     char InfoBuf[96];
@@ -913,22 +940,22 @@ void CMenuManager::RenderSettingsPage(
         AppendText(InfoBuf, sizeof(InfoBuf), " Hz  |  Stereo S16LE  |  Queue ");
         AppendUnsigned(InfoBuf, sizeof(InfoBuf), m_pAudio->GetQueueSizeFrames());
         AppendText(InfoBuf, sizeof(InfoBuf), " frames");
-        Graphics.DrawText(nX + 20, nY + 218, UI_COLOR_OK, InfoBuf);
+        Graphics.DrawText(nX + 20, nY + 226, UI_COLOR_OK, InfoBuf);
     }
     else
     {
         Graphics.DrawText(
             nX + 20,
-            nY + 218,
+            nY + 226,
             UI_COLOR_ERROR,
             "Driver de audio nao inicializado. Tente alternar HDMI/PWM.");
     }
 
     Graphics.DrawText(
         nX + 20,
-        nY + 238,
+        nY + 246,
         UI_COLOR_TEXT_DIM,
-        "Dica: se vermelho/azul estiverem invertidos, altere Ordem de Cores.");
+        "Sharp Bilinear reduz shimmering mantendo pixels nitidos.");
 
     Graphics.DrawText(
         nX + 14,
@@ -949,7 +976,11 @@ void CMenuManager::RenderAboutPage(
     Graphics.DrawText(nX + 24, nY + 46, UI_COLOR_ACCENT, "ARCADE OS - BARE-METAL EMULATION SYSTEM");
     Graphics.DrawText(nX + 24, nY + 74, UI_COLOR_TEXT, "Hardware: Raspberry Pi 3 Model B (ARM32)");
     Graphics.DrawText(nX + 24, nY + 96, UI_COLOR_TEXT, "Base: Circle + FatFs + DEFLATE RFC 1951");
+#ifdef ARM_ALLOW_MULTI_CORE
+    Graphics.DrawText(nX + 24, nY + 118, UI_COLOR_TEXT, "Video: RGB565 Double-Buffer | Blit+Filtros no Core 1");
+#else
     Graphics.DrawText(nX + 24, nY + 118, UI_COLOR_TEXT, "Video: Framebuffer RGB565 Double-Buffer + VSync");
+#endif
     Graphics.DrawText(nX + 24, nY + 140, UI_COLOR_TEXT, "Audio: HDMI / PWM Stereo S16LE 48 kHz");
 #ifdef ARCADEOS_HAS_MAME2003PLUS
     Graphics.DrawText(nX + 24, nY + 162, UI_COLOR_OK, "Core ativo: mame2003-plus FULL (libretro)");

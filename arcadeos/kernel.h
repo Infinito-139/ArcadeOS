@@ -27,6 +27,7 @@
 #include "input/inputmanager.h"
 #include "menu/menumanager.h"
 #include "retro/retro_host.h"
+#include "video/video_worker.h"
 #include "zipreader.h"
 
 #define MAX_GAMEPADS 2
@@ -81,7 +82,11 @@ private:
 
     static void LaunchTestCoreCallback(void *pContext);
     static void LaunchGameCallback(void *pContext, unsigned nFileIndex);
+    static void SettingsChangedCallback(void *pContext);
     static void RetroTickCallback(void *pContext);
+
+    void LoadConfig(void);
+    void SaveConfig(void);
 
     void PollUSBDevices(void);
     void ProcessInputEvents(void);
@@ -113,6 +118,9 @@ private:
     CTimer m_Timer;
     CLogger m_Logger;
     CCPUThrottle m_CPUThrottle;
+#ifdef ARM_ALLOW_MULTI_CORE
+    CVideoWorker m_VideoWorker;
+#endif
     CNullDevice m_NullDevice;
     CUSBHCIDevice m_USBHCI;
     CEMMCDevice m_EMMC;
@@ -132,6 +140,7 @@ private:
     unsigned m_nDiagnosticCount;
     unsigned m_nLastDroppedEvents;
     boolean m_bZipInspected;
+    boolean m_bSDMounted;
     unsigned m_nValidZipFiles;
     unsigned m_nInvalidZipFiles;
     unsigned m_nZipEntries;

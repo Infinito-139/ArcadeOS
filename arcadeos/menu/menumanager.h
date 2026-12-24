@@ -35,6 +35,7 @@ typedef boolean (*TZipVerifyCallback)(
 
 typedef void (*TLaunchCoreCallback)(void *pContext);
 typedef void (*TLaunchGameCallback)(void *pContext, unsigned nFileIndex);
+typedef void (*TSettingsChangedCallback)(void *pContext);
 
 class CMenuManager
 {
@@ -47,6 +48,7 @@ public:
     void SetRetroHost(CRetroHost *pRetroHost);
     void SetLaunchTestCoreCallback(TLaunchCoreCallback pCallback, void *pContext);
     void SetLaunchGameCallback(TLaunchGameCallback pCallback, void *pContext);
+    void SetSettingsChangedCallback(TSettingsChangedCallback pCallback, void *pContext);
 
     boolean HandleAction(TInputAction Action);
     boolean HandleEvent(const TInputEvent *pEvent);
@@ -90,6 +92,8 @@ private:
     TLaunchGameCallback m_pLaunchGame;
     void *m_pLaunchContext;
     void *m_pLaunchGameContext;
+    TSettingsChangedCallback m_pSettingsChanged;
+    void *m_pSettingsChangedContext;
     CAudioManager *m_pAudio;
     CRetroHost *m_pRetroHost;
 

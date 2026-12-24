@@ -14,6 +14,8 @@ static const unsigned MAX_CONVERT_W = 640;
 static const unsigned MAX_CONVERT_H = 480;
 static u16 s_ConvertBuf[MAX_CONVERT_W * MAX_CONVERT_H];
 static u16 s_RowBuf[BLIT_MAX_DST_W] __attribute__((aligned(4)));
+static u16 s_HRow0[BLIT_MAX_DST_W] __attribute__((aligned(4)));
+static u16 s_HRow1[BLIT_MAX_DST_W] __attribute__((aligned(4)));
 static TBlitCache s_BlitCache;
 
 CRetroHost *CRetroHost::s_pInstance = 0;
@@ -40,7 +42,12 @@ CRetroHost::CRetroHost(
     m_bFrameSubmitted(FALSE),
     m_bFBPage(FALSE),
     m_bSwapRB(FALSE),
+    m_VideoFilter(VideoFilterSharpBilinear),
     m_bExitBarWasDrawn(FALSE),
+    m_bNeedClearBothPages(TRUE),
+#ifdef ARM_ALLOW_MULTI_CORE
+    m_pVideoWorker(0),
+#endif
     m_nLastWidth(0),
     m_nLastHeight(0),
     m_nLastBlitUs(0),
@@ -130,6 +137,35 @@ boolean CRetroHost::GetSwapRB(void) const
 {
     return m_bSwapRB;
 }
+
+void CRetroHost::SetVideoFilter(TVideoFilter Filter)
+{
+    if (Filter < VideoFilterCount)
+        m_VideoFilter = Filter;
+}
+
+TVideoFilter CRetroHost::GetVideoFilter(void) const
+{
+    return m_VideoFilter;
+}
+
+const char *CRetroHost::GetVideoFilterName(void) const
+{
+    switch (m_VideoFilter)
+    {
+    case VideoFilterNearest:       return "Nearest (Raw)";
+    case VideoFilterBilinear:      return "Bilinear";
+    case VideoFilterSharpBilinear: return "Sharp Bilinear";
+    default:                       return "Nearest";
+    }
+}
+
+#ifdef ARM_ALLOW_MULTI_CORE
+void CRetroHost::SetVideoWorker(CVideoWorker *pWorker)
+{
+    m_pVideoWorker = pWorker;
+}
+#endif
 
 void CRetroHost::SetPortIsKnownGamePad(unsigned nPort, boolean bIsKnown)
 {
@@ -321,7 +357,7 @@ void CRetroHost::HandleInputEvent(const TInputEvent *pEvent)
 
 void CRetroHost::LogCallback(enum retro_log_level level, const char *fmt, ...)
 {
-    if (s_pInstance == 0 || s_pInstance->m_pLogger == 0 || fmt == 0)
+    if (level < RETRO_LOG_INFO || s_pInstance == 0 || s_pInstance->m_pLogger == 0 || fmt == 0)
         return;
 
     TLogSeverity Severity = LogNotice;
@@ -472,8 +508,7 @@ void CRetroHost::ConvertAndBlitFrame(
 
     if (nWidth != m_nLastWidth || nHeight != m_nLastHeight)
     {
-        // Clear both double-buffered VRAM pages once on geometry change.
-        memset(pFBBase, 0, nPitch * nDstH * 2u);
+        m_bNeedClearBothPages = TRUE;
         m_nLastWidth = nWidth;
         m_nLastHeight = nHeight;
         s_BlitCache.nSrcW = 0;
@@ -493,11 +528,104 @@ void CRetroHost::ConvertAndBlitFrame(
         }
     }
 
+    boolean bDrawExit = (m_bStartHoldActive && m_nStartHoldMs >= 200u);
+    boolean bClearTop = (!bDrawExit && m_bExitBarWasDrawn);
+
+#ifdef ARM_ALLOW_MULTI_CORE
+    if (m_pVideoWorker != 0 && m_pVideoWorker->IsRunning())
+    {
+        unsigned nCopyW = (nWidth <= VIDEO_STAGE_MAX_W) ? nWidth : VIDEO_STAGE_MAX_W;
+        unsigned nCopyH = (nHeight <= VIDEO_STAGE_MAX_H) ? nHeight : VIDEO_STAGE_MAX_H;
+        u16 *pStage = m_pVideoWorker->BeginFrameBuffer();
+
+        if (m_PixelFormat == RETRO_PIXEL_FORMAT_RGB565)
+        {
+            size_t nRowBytes = nCopyW * sizeof(u16);
+            if (nPitchBytes == nRowBytes)
+            {
+                memcpy(pStage, pData, nRowBytes * nCopyH);
+            }
+            else
+            {
+                for (unsigned y = 0; y < nCopyH; y++)
+                {
+                    memcpy(
+                        pStage + y * nCopyW,
+                        (const u8 *) pData + y * nPitchBytes,
+                        nRowBytes);
+                }
+            }
+        }
+        else if (m_PixelFormat == RETRO_PIXEL_FORMAT_0RGB1555)
+        {
+            for (unsigned y = 0; y < nCopyH; y++)
+            {
+                const u16 *pSrcRow = (const u16 *) ((const u8 *) pData + y * nPitchBytes);
+                u16 *pOutRow = pStage + y * nCopyW;
+                for (unsigned x = 0; x < nCopyW; x++)
+                {
+                    u16 p = pSrcRow[x];
+                    u16 r = (u16) ((p >> 10) & 0x1Fu);
+                    u16 g = (u16) ((p >> 5) & 0x1Fu);
+                    u16 b = (u16) (p & 0x1Fu);
+                    pOutRow[x] = (u16) ((r << 11) | (g << 6) | ((g & 1u) << 5) | b);
+                }
+            }
+        }
+        else
+        {
+            for (unsigned y = 0; y < nCopyH; y++)
+            {
+                const u32 *pSrcRow = (const u32 *) ((const u8 *) pData + y * nPitchBytes);
+                u16 *pOutRow = pStage + y * nCopyW;
+                for (unsigned x = 0; x < nCopyW; x++)
+                {
+                    u32 p = pSrcRow[x];
+                    u16 r = (u16) ((p >> 19) & 0x1Fu);
+                    u16 g = (u16) ((p >> 10) & 0x3Fu);
+                    u16 b = (u16) ((p >> 3) & 0x1Fu);
+                    pOutRow[x] = (u16) ((r << 11) | (g << 5) | b);
+                }
+            }
+        }
+
+        TVideoJob Job;
+        Job.pFB = pFB;
+        Job.pFBBase = pFBBase;
+        Job.nDstW = nDstW;
+        Job.nDstH = nDstH;
+        Job.nDstPitch = nPitch;
+        Job.bFBPage = m_bFBPage;
+        Job.bClearBothPages = m_bNeedClearBothPages;
+        Job.bClearTopStrip = bClearTop;
+        Job.nSrcW = nCopyW;
+        Job.nSrcH = nCopyH;
+        Job.nFilter = (unsigned) m_VideoFilter;
+        Job.bSwapRB = m_bSwapRB;
+        Job.bDrawExitBar = bDrawExit;
+        Job.nStartHoldMs = m_nStartHoldMs;
+
+        m_bNeedClearBothPages = FALSE;
+        m_bExitBarWasDrawn = bDrawExit;
+        m_bFBPage = !m_bFBPage;
+
+        m_pVideoWorker->SubmitFrame(Job);
+        m_nLastBlitUs = m_pVideoWorker->GetLastBlitUs();
+        return;
+    }
+#endif
+
+    // Single-core fallback path.
+    if (m_bNeedClearBothPages)
+    {
+        memset(pFBBase, 0, nPitch * nDstH * 2u);
+        m_bNeedClearBothPages = FALSE;
+    }
+
     // Force authentic 4:3 arcade CRT aspect ratio.
-    BlitCachePrepare(&s_BlitCache, nWidth, nHeight, nDstW, nDstH, 4, 3);
+    BlitCachePrepare(&s_BlitCache, nWidth, nHeight, nDstW, nDstH, 4, 3, (unsigned) m_VideoFilter);
 
     u8 *pPageBase = pFBBase + (m_bFBPage ? (nDstH * nPitch) : 0u);
-
     unsigned nBlitStart = (m_pTimer != 0) ? m_pTimer->GetClockTicks() : 0;
 
     if (m_PixelFormat == RETRO_PIXEL_FORMAT_RGB565)
@@ -507,6 +635,8 @@ void CRetroHost::ConvertAndBlitFrame(
             nPitch,
             &s_BlitCache,
             s_RowBuf,
+            s_HRow0,
+            s_HRow1,
             (const u16 *) pData,
             (unsigned) (nPitchBytes / sizeof(u16)),
             m_bSwapRB);
@@ -549,12 +679,14 @@ void CRetroHost::ConvertAndBlitFrame(
             }
         }
 
-        BlitCachePrepare(&s_BlitCache, nCopyW, nCopyH, nDstW, nDstH, 4, 3);
+        BlitCachePrepare(&s_BlitCache, nCopyW, nCopyH, nDstW, nDstH, 4, 3, (unsigned) m_VideoFilter);
         BlitRGB565Fast(
             pPageBase,
             nPitch,
             &s_BlitCache,
             s_RowBuf,
+            s_HRow0,
+            s_HRow1,
             s_ConvertBuf,
             nCopyW,
             m_bSwapRB);
@@ -563,19 +695,20 @@ void CRetroHost::ConvertAndBlitFrame(
     if (m_pTimer != 0)
         m_nLastBlitUs = m_pTimer->GetClockTicks() - nBlitStart;
 
-    // No HUD during gameplay; draw only the minimal exit hold bar when START is held.
-    if (m_bStartHoldActive && m_nStartHoldMs >= 200u)
+    if (bDrawExit)
     {
         DrawExitBarDirect(pPageBase, nPitch, nDstW);
         m_bExitBarWasDrawn = TRUE;
     }
-    else if (m_bExitBarWasDrawn)
+    else if (bClearTop)
     {
-        // Clear the thin top strip on both pages after releasing START.
         memset(pFBBase, 0, nPitch * 22u);
         memset(pFBBase + nDstH * nPitch, 0, nPitch * 22u);
         m_bExitBarWasDrawn = FALSE;
     }
+
+    pFB->SetVirtualOffset(0, m_bFBPage ? nDstH : 0u);
+    m_bFBPage = !m_bFBPage;
 }
 
 void CRetroHost::DrawExitBarDirect(u8 *pPageBase, unsigned nPitchBytes, unsigned nDstW)
@@ -678,6 +811,7 @@ boolean CRetroHost::RunCore(
     m_bFrameSubmitted = FALSE;
     m_bFBPage = FALSE;
     m_bExitBarWasDrawn = FALSE;
+    m_bNeedClearBothPages = TRUE;
     m_nLastWidth = 0;
     m_nLastHeight = 0;
     m_nCurrentFps = 0;
@@ -759,22 +893,14 @@ boolean CRetroHost::RunCore(
         unsigned nCoreStart = m_pTimer->GetClockTicks();
         pCore->run();
         unsigned nCoreEnd = m_pTimer->GetClockTicks();
+#ifdef ARM_ALLOW_MULTI_CORE
+        boolean bAsync = (m_pVideoWorker != 0 && m_pVideoWorker->IsRunning());
+#else
+        boolean bAsync = FALSE;
+#endif
         unsigned nBlitNow = m_nLastBlitUs;
         unsigned nTotalRun = nCoreEnd - nCoreStart;
-        unsigned nCoreNow = (nTotalRun >= nBlitNow) ? (nTotalRun - nBlitNow) : 0;
-
-        if (m_bFrameSubmitted)
-        {
-            CBcmFrameBuffer *pFB = (CBcmFrameBuffer *) m_pGraphics->GetDisplay();
-            if (pFB != 0)
-            {
-                // Non-blocking double-buffer flip: VideoCore latches the new
-                // page on the next vertical blank without stalling Core 0.
-                unsigned nPageY = m_bFBPage ? pFB->GetHeight() : 0u;
-                pFB->SetVirtualOffset(0, nPageY);
-                m_bFBPage = !m_bFBPage;
-            }
-        }
+        unsigned nCoreNow = bAsync ? nTotalRun : ((nTotalRun >= nBlitNow) ? (nTotalRun - nBlitNow) : 0);
 
         // Pace strictly to the core's native refresh rate (e.g. 54.7 Hz for MK1/MK2/MK3).
         unsigned nAfterFlip = m_pTimer->GetClockTicks();
@@ -819,6 +945,10 @@ boolean CRetroHost::RunCore(
         }
     }
 
+#ifdef ARM_ALLOW_MULTI_CORE
+    if (m_pVideoWorker != 0)
+        m_pVideoWorker->Flush();
+#endif
     pCore->unload_game();
     pCore->deinit();
 

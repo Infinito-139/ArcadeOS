@@ -1,4 +1,5 @@
 #include "kernel.h"
+#include "configmanager.h"
 #include "retro/mame2003plus_core.h"
 #include "retro/test_core.h"
 #include "video/ui_palette.h"
@@ -210,6 +211,9 @@ CKernel::CKernel(void)
     m_Timer(&m_Interrupt),
     m_Logger(m_Options.GetLogLevel(), &m_Timer),
     m_CPUThrottle(CPUSpeedMaximum),
+#ifdef ARM_ALLOW_MULTI_CORE
+    m_VideoWorker(CMemorySystem::Get(), &m_Timer),
+#endif
     m_USBHCI(&m_Interrupt, &m_Timer, TRUE),
     m_EMMC(&m_Interrupt, &m_Timer, &m_ActLED),
     m_Audio(&m_Interrupt, &m_Timer, &m_Logger),
@@ -218,6 +222,7 @@ CKernel::CKernel(void)
     m_nDiagnosticCount(0),
     m_nLastDroppedEvents(0),
     m_bZipInspected(FALSE),
+    m_bSDMounted(FALSE),
     m_nValidZipFiles(0),
     m_nInvalidZipFiles(0),
     m_nZipEntries(0),
@@ -267,6 +272,21 @@ boolean CKernel::Initialize(void)
 
     if (bOK)
         bOK = m_Timer.Initialize();
+
+#ifdef ARM_ALLOW_MULTI_CORE
+    if (bOK)
+    {
+        if (m_VideoWorker.Start())
+        {
+            m_RetroHost.SetVideoWorker(&m_VideoWorker);
+            m_Logger.Write(FromKernel, LogNotice, "VideoWorker active on Core 1");
+        }
+        else
+        {
+            m_Logger.Write(FromKernel, LogWarning, "VideoWorker failed; using single-core blit");
+        }
+    }
+#endif
 
     if (bOK)
         bOK = m_USBHCI.Initialize();
@@ -357,7 +377,10 @@ TShutdownMode CKernel::Run(void)
 
         if (Result == FR_OK)
         {
+            m_bSDMounted = TRUE;
             m_Logger.Write(FromKernel, LogNotice, "FAT filesystem mounted on SD:");
+
+            LoadConfig();
 
 #ifdef ARCADEOS_HAS_MAME2003PLUS
             f_mkdir("SD:/system");
@@ -387,6 +410,7 @@ TShutdownMode CKernel::Run(void)
     m_Menu.SetAudioManager(&m_Audio);
     m_Menu.SetRetroHost(&m_RetroHost);
     m_Menu.SetLaunchTestCoreCallback(LaunchTestCoreCallback, this);
+    m_Menu.SetSettingsChangedCallback(SettingsChangedCallback, this);
 #ifdef ARCADEOS_HAS_MAME2003PLUS
     m_Menu.SetLaunchGameCallback(LaunchGameCallback, this);
 #endif
@@ -491,6 +515,46 @@ void CKernel::LaunchGameCallback(void *pContext, unsigned nFileIndex)
     CKernel *pThis = (CKernel *) pContext;
     if (pThis != 0)
         pThis->LaunchGame(nFileIndex);
+}
+
+void CKernel::SettingsChangedCallback(void *pContext)
+{
+    CKernel *pThis = (CKernel *) pContext;
+    if (pThis != 0)
+        pThis->SaveConfig();
+}
+
+void CKernel::LoadConfig(void)
+{
+    TArcadeConfig Cfg;
+    if (!CConfigManager::Load(&Cfg))
+        return;
+
+    m_Audio.SetOutput(Cfg.AudioOutput);
+    m_Audio.SetMuted(Cfg.bAudioMuted);
+    m_RetroHost.SetSwapRB(Cfg.bSwapRB);
+    m_RetroHost.SetVideoFilter(Cfg.VideoFilter);
+    m_Logger.Write(
+        FromKernel,
+        LogNotice,
+        "Config loaded: filter=%s audio=%s",
+        m_RetroHost.GetVideoFilterName(),
+        (Cfg.AudioOutput == AudioOutputPWM) ? "PWM" : "HDMI");
+}
+
+void CKernel::SaveConfig(void)
+{
+    if (!m_bSDMounted)
+        return;
+
+    TArcadeConfig Cfg;
+    Cfg.AudioOutput = m_Audio.GetOutput();
+    Cfg.bAudioMuted = m_Audio.IsMuted();
+    Cfg.bSwapRB = m_RetroHost.GetSwapRB();
+    Cfg.VideoFilter = m_RetroHost.GetVideoFilter();
+
+    if (CConfigManager::Save(&Cfg))
+        m_Logger.Write(FromKernel, LogNotice, "Config saved to SD:/arcadeos.cfg");
 }
 
 void CKernel::LaunchGame(unsigned nFileIndex)

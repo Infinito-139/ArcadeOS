@@ -9,6 +9,8 @@
 
 #include "../audio/audiomanager.h"
 #include "../input/inputmanager.h"
+#include "../video/video_blit.h"
+#include "../video/video_worker.h"
 #include "libretro.h"
 
 #define RETRO_MAX_PORTS 2
@@ -52,6 +54,14 @@ public:
     void SetSwapRB(boolean bSwapRB);
     boolean GetSwapRB(void) const;
 
+    void SetVideoFilter(TVideoFilter Filter);
+    TVideoFilter GetVideoFilter(void) const;
+    const char *GetVideoFilterName(void) const;
+
+#ifdef ARM_ALLOW_MULTI_CORE
+    void SetVideoWorker(CVideoWorker *pWorker);
+#endif
+
     // Pushes live raw events from CInputManager into the P1/P2 joypad state matrix.
     void SetPortIsKnownGamePad(unsigned nPort, boolean bIsKnown);
     void HandleInputEvent(const TInputEvent *pEvent);
@@ -94,7 +104,12 @@ private:
     boolean m_bFrameSubmitted;
     boolean m_bFBPage;
     boolean m_bSwapRB;
+    TVideoFilter m_VideoFilter;
     boolean m_bExitBarWasDrawn;
+    boolean m_bNeedClearBothPages;
+#ifdef ARM_ALLOW_MULTI_CORE
+    CVideoWorker *m_pVideoWorker;
+#endif
     unsigned m_nLastWidth;
     unsigned m_nLastHeight;
     unsigned m_nLastBlitUs;
