@@ -15,9 +15,11 @@
 
 static const char FromKernel[] = "ArcadeOS";
 
-static const unsigned SCAN_MAX_ENTRIES = 128;
+static const unsigned SCAN_MAX_ENTRIES = 2048;
 static const unsigned SCAN_MAX_DEPTH = 3;
 static const unsigned SCAN_PATH_SIZE = 512;
+static const char GAMELIST_CACHE_PATH[] = "SD:/gamelist.cache";
+static char s_ScanStatusMsg[64];
 
 CKernel *CKernel::s_pThis = 0;
 
@@ -470,10 +472,14 @@ TShutdownMode CKernel::Run(void)
             f_mkdir("SD:/saves/mame2003-plus/hi");
             f_mkdir("SD:/saves/mame2003-plus/nvram");
             f_mkdir("SD:/saves/mame2003-plus/cfg");
+            f_mkdir("SD:/roms");
             f_mkdir("SD:/thumbnails");
 #endif
 
-            ListRootDirectory();
+            if (!LoadGameListCache())
+            {
+                ScanAndCacheGames(FALSE);
+            }
 
 #ifdef ARCADEOS_SELFTEST
             RunStoredZipExtractionTest(&m_Logger);
@@ -497,6 +503,7 @@ TShutdownMode CKernel::Run(void)
     m_Menu.SetRetroHost(&m_RetroHost);
     m_Menu.SetLaunchTestCoreCallback(LaunchTestCoreCallback, this);
     m_Menu.SetSettingsChangedCallback(SettingsChangedCallback, this);
+    m_Menu.SetScanGamesCallback(ScanGamesCallback, this);
     m_Menu.SetRestartCallback(RestartSystemCallback, this);
     m_Menu.SetShutdownCallback(ShutdownSystemCallback, this);
 #ifdef ARCADEOS_HAS_MAME2003PLUS
@@ -694,6 +701,13 @@ void CKernel::SettingsChangedCallback(void *pContext)
     CKernel *pThis = (CKernel *) pContext;
     if (pThis != 0)
         pThis->SaveConfig();
+}
+
+void CKernel::ScanGamesCallback(void *pContext)
+{
+    CKernel *pThis = (CKernel *) pContext;
+    if (pThis != 0)
+        pThis->ScanAndCacheGames(TRUE);
 }
 
 void CKernel::RestartSystemCallback(void *pContext)
@@ -994,12 +1008,12 @@ void CKernel::ScanDirectory(
 
             if (JoinPath(s_ScanZipPath, sizeof(s_ScanZipPath), pPath, s_ScanFileInfo.fname))
             {
-                CZipReader ZipReader(&m_Logger);
-                unsigned nEntries = 0;
-
                 if (s_ZipInventory.nFileCount < ZIP_INVENTORY_MAX_FILES)
                 {
                     unsigned FileIndex = s_ZipInventory.nFileCount;
+#ifdef ARCADEOS_SELFTEST
+                    CZipReader ZipReader(&m_Logger);
+                    unsigned nEntries = 0;
 
                     if (ZipReader.Inspect(
                             s_ScanZipPath,
@@ -1015,6 +1029,18 @@ void CKernel::ScanDirectory(
                     {
                         m_nInvalidZipFiles++;
                     }
+#else
+                    TZipFileRecord *pFile = &s_ZipInventory.Files[FileIndex];
+                    unsigned nPathLen = strlen(s_ScanZipPath);
+                    if (nPathLen >= sizeof(pFile->Path))
+                        nPathLen = sizeof(pFile->Path) - 1;
+                    memcpy(pFile->Path, s_ScanZipPath, nPathLen);
+                    pFile->Path[nPathLen] = '\0';
+                    pFile->nEntryCount = 0;
+                    pFile->bValid = TRUE;
+                    s_ZipInventory.nFileCount++;
+                    m_nValidZipFiles++;
+#endif
                 }
                 else
                 {
@@ -1054,9 +1080,92 @@ void CKernel::ScanDirectory(
     f_closedir(&Directory);
 }
 
-void CKernel::ListRootDirectory(void)
+boolean CKernel::LoadGameListCache(void)
 {
-    RenderBootScreen("SCANNING GAMES...", "Please wait");
+    if (!m_bSDMounted)
+        return FALSE;
+
+    FIL File;
+    if (f_open(&File, GAMELIST_CACHE_PATH, FA_READ) != FR_OK)
+        return FALSE;
+
+    s_ZipInventory.nFileCount = 0;
+    s_ZipInventory.nEntryCount = 0;
+    s_ZipInventory.bTruncated = FALSE;
+    m_bZipInspected = TRUE;
+    m_nValidZipFiles = 0;
+    m_nInvalidZipFiles = 0;
+    m_nZipEntries = 0;
+
+    char Line[ZIP_INVENTORY_PATH_SIZE];
+    while (s_ZipInventory.nFileCount < ZIP_INVENTORY_MAX_FILES
+           && f_gets(Line, sizeof(Line), &File) != 0)
+    {
+        unsigned nLen = strlen(Line);
+        while (nLen > 0 && (Line[nLen - 1] == '\r' || Line[nLen - 1] == '\n'
+            || Line[nLen - 1] == ' ' || Line[nLen - 1] == '\t'))
+        {
+            Line[--nLen] = '\0';
+        }
+        if (nLen == 0)
+            continue;
+
+        TZipFileRecord *pFile = &s_ZipInventory.Files[s_ZipInventory.nFileCount];
+        if (nLen >= sizeof(pFile->Path))
+            nLen = sizeof(pFile->Path) - 1;
+        memcpy(pFile->Path, Line, nLen);
+        pFile->Path[nLen] = '\0';
+        pFile->nEntryCount = 0;
+        pFile->bValid = TRUE;
+        s_ZipInventory.nFileCount++;
+        m_nValidZipFiles++;
+    }
+
+    f_close(&File);
+    m_Logger.Write(
+        FromKernel,
+        LogNotice,
+        "Game list cache loaded: %u games",
+        m_nValidZipFiles);
+    return TRUE;
+}
+
+boolean CKernel::SaveGameListCache(void)
+{
+    if (!m_bSDMounted)
+        return FALSE;
+
+    FIL File;
+    if (f_open(&File, GAMELIST_CACHE_PATH, FA_CREATE_ALWAYS | FA_WRITE) != FR_OK)
+        return FALSE;
+
+    for (unsigned i = 0; i < s_ZipInventory.nFileCount; i++)
+    {
+        const char *pPath = s_ZipInventory.Files[i].Path;
+        unsigned nLen = strlen(pPath);
+        UINT nWritten = 0;
+        if (nLen > 0)
+            f_write(&File, pPath, nLen, &nWritten);
+        f_write(&File, "\n", 1, &nWritten);
+    }
+
+    f_close(&File);
+    return TRUE;
+}
+
+void CKernel::ScanAndCacheGames(boolean bShowDoneInMenu)
+{
+    if (!m_bSDMounted)
+    {
+        if (bShowDoneInMenu)
+        {
+            m_Menu.SetSettingsMessage("SD card not mounted");
+            m_bScreenDirty = TRUE;
+        }
+        return;
+    }
+
+    RenderBootScreen("SCANNING GAMES...", "Reading SD:/roms");
 
     s_ZipInventory.nFileCount = 0;
     s_ZipInventory.nEntryCount = 0;
@@ -1071,24 +1180,39 @@ void CKernel::ListRootDirectory(void)
     unsigned nDirectories = 0;
     unsigned nZipFiles = 0;
 
-    ScanDirectory("SD:/", 0, &nTotal, &nDirectories, &nZipFiles);
+    ScanDirectory("SD:/roms", 0, &nTotal, &nDirectories, &nZipFiles);
+    if (s_ZipInventory.nFileCount == 0 && nTotal == 0)
+    {
+        // Fallback if ROMs were placed directly on SD:/ instead of SD:/roms.
+        ScanDirectory("SD:/", 0, &nTotal, &nDirectories, &nZipFiles);
+    }
+
+    SaveGameListCache();
 
     m_Logger.Write(
         FromKernel,
         LogNotice,
-        "SD scan: %u entries, %u dirs, %u ZIP (%u valid)",
+        "SD scan: %u entries, %u dirs, %u ZIP (%u listed)",
         nTotal,
         nDirectories,
         nZipFiles,
         m_nValidZipFiles);
 
-    char DetailBuf[80];
-    DetailBuf[0] = '\0';
-    AppendUint(DetailBuf, sizeof(DetailBuf), m_nValidZipFiles);
-    AppendStr(DetailBuf, sizeof(DetailBuf), (m_nValidZipFiles == 1) ? " game found" : " games found");
+    s_ScanStatusMsg[0] = '\0';
+    AppendUint(s_ScanStatusMsg, sizeof(s_ScanStatusMsg), m_nValidZipFiles);
+    AppendStr(s_ScanStatusMsg, sizeof(s_ScanStatusMsg), (m_nValidZipFiles == 1) ? " game found" : " games found");
 
-    RenderBootScreen("READY", DetailBuf);
-    m_Timer.MsDelay(500);
+    if (bShowDoneInMenu)
+    {
+        m_Menu.SetZipInventory(&s_ZipInventory);
+        m_Menu.SetSettingsMessage(s_ScanStatusMsg);
+        m_bScreenDirty = TRUE;
+    }
+}
+
+void CKernel::ListRootDirectory(void)
+{
+    ScanAndCacheGames(FALSE);
 }
 
 boolean CKernel::UpdateDiagnostics(void)

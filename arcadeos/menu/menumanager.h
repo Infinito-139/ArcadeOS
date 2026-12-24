@@ -51,6 +51,8 @@ public:
     void SetLaunchTestCoreCallback(TLaunchCoreCallback pCallback, void *pContext);
     void SetLaunchGameCallback(TLaunchGameCallback pCallback, void *pContext);
     void SetSettingsChangedCallback(TSettingsChangedCallback pCallback, void *pContext);
+    void SetScanGamesCallback(TSystemActionCallback pCallback, void *pContext);
+    void SetSettingsMessage(const char *pMsg);
     void SetRestartCallback(TSystemActionCallback pCallback, void *pContext);
     void SetShutdownCallback(TSystemActionCallback pCallback, void *pContext);
     void SetPortIsKnownGamePad(unsigned nPort, boolean bIsKnown);
@@ -106,6 +108,8 @@ private:
     void *m_pLaunchGameContext;
     TSettingsChangedCallback m_pSettingsChanged;
     void *m_pSettingsChangedContext;
+    TSystemActionCallback m_pScanGamesCallback;
+    void *m_pScanGamesContext;
     TSystemActionCallback m_pRestartCallback;
     void *m_pRestartContext;
     TSystemActionCallback m_pShutdownCallback;

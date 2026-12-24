@@ -9,7 +9,7 @@
 #include <fatfs/ff.h>
 #endif
 
-#define ZIP_INVENTORY_MAX_FILES   32
+#define ZIP_INVENTORY_MAX_FILES   512
 #define ZIP_INVENTORY_MAX_ENTRIES 128
 #define ZIP_INVENTORY_PATH_SIZE   512
 #define ZIP_INVENTORY_NAME_SIZE   256

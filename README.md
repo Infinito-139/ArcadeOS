@@ -14,21 +14,23 @@ Boots straight into a clean, **Pandora Box-style** game selector with no Linux O
   - Automatic disclaimer/warning skip and persistent **high-score (`hi/`) & NVRAM (`nvram/`)** saving.
 - **Dedicated Multi-Core Video Pipeline (`ARM_ALLOW_MULTI_CORE`):**
   - **Core 0:** `mame2003-plus` emulation, audio, and input.
-  - **Core 1:** asynchronous 4:3 scaling, video filtering (`Original`, `Smooth`, `Sharp`), and double-buffered page flipping via ping-pong staging buffers.
+  - **Core 1:** asynchronous 4:3 scaling, aligned burst VRAM writes, video filtering (**`Raw`**, **`Sharp`**, **`Smooth`**, **`CRT`**), and in-phase VBlank page flipping (`SetVirtualOffset` → `WaitForVerticalSync`) via a 3-slot staging ring (with automatic 2/3-page VideoCore bounds guard).
   - **Cores 2 & 3:** cleanly parked (`WFI`) to minimize memory bus contention.
-  - **ARM NEON** accelerated vertical blending for `Smooth` (Bilinear) and `Sharp` (Sharp Bilinear) filters.
+  - **ARM NEON** branchless horizontal filtering, vertical blending, and `crt-pi`-inspired scanlines + aperture-grille mask (all running at ~`10 ms` per frame @ `1000 MHz` on `1360x768`).
+  - Shared VideoCore mailbox spinlock between Core 0 and Core 1 to eliminate cross-core property-tag races.
 - **Audio:**
   - 48 kHz Stereo S16LE bare-metal output with selectable **HDMI** or **3.5mm Jack (PWM)** and mute toggle.
 - **Pandora Box-Style Frontend (English US):**
   - Inspired by the official **MAME logo blue** palette (`#00ADEF`) with smooth vertical gradients, **rounded-corner panels and dialogs**, and crisp `2x`/`3x` scaled bitmap typography.
   - Fully responsive layout for **4:3**, **16:10**, and **16:9** displays (2-column split view on `>= 960px`, stacked compact view on `640x480`/`800x600`).
-  - Boots directly into **`GAMES`**, sorted alphabetically by real title, with year, player count, manufacturer, and category.
+  - Boots instantaneously into **`GAMES`** using cached **`SD:/gamelist.cache`** (up to **512 games**, fast filename-only scan of `SD:/roms`), sorted alphabetically by real title with year, player count, manufacturer, and category.
+  - **`Scan Games`** action in `SETTINGS` rescans `SD:/roms` on demand without rebooting (and runs automatically on first boot if no cache exists yet).
   - Embedded **6,290-game metadata database** generated from `mame2003-plus.xml`, `catver.ini`, and `src/drivers/*.c` (~362 KiB, instant binary search — no XML parsing at boot).
   - Built-in streaming **PNG thumbnail loader** (`RGB`, `RGBA`, indexed `PLTE+tRNS`, grayscale, gray+alpha) reusing ArcadeOS's freestanding RFC 1951 DEFLATE inflater — drop `Named_Boxarts`, `Named_Titles`, or `Named_Snaps` from [`libretro-thumbnails/MAME`](https://github.com/libretro-thumbnails/MAME) directly into `SD:/thumbnails/`.
   - Completely clean gameplay screen with quick **in-game overlays**:
-    - Hold **`START` for 2 seconds:** **`GAME PAUSED`** menu (`RESUME`, `RESET`, `QUIT`) with live SoC temperature and CPU clock readout (e.g. `57C   1000 MHz`).
+    - Hold **`START` for 2 seconds:** **`GAME PAUSED`** menu (`RESUME`, `RESET`, `QUIT`) with live telemetry (`temp`, `MHz`, `FPS`, and `C:/B:` avg/peak frame times in `ms`).
     - Hold **`SELECT` for 2 seconds:** **`SERVICE MENU`** overlay (`DIP SWITCHES` via `TAB`, `SERVICE MENU` via `F2`, `RESUME`).
-  - **`Restart System`** and **`Shutdown`** options built directly into `SETTINGS`.
+  - **`Restart System`** and clean **`Shutdown`** (`SAFE TO POWER OFF`, SD unmount, ACT LED off, multi-core `HaltAll()`) built directly into `SETTINGS`.
 - **Controls & Persistence:**
   - Supports USB keyboard and up to 2 USB gamepads (with memory-barriered SPSC event queue and deadzone/hysteresis analog handling).
   - Unified arcade button standard with automatic per-game detection (Capcom 6-button Versus fighters vs. MK / KOF / general arcade).
@@ -69,6 +71,7 @@ SD:/
 ├── config.txt                      # Copy from arcadeos/config.txt
 ├── kernel8-32.img                  # Built ArcadeOS kernel
 ├── arcadeos.cfg                    # Auto-created when settings are changed
+├── gamelist.cache                  # Auto-created game list cache (instant boot)
 ├── roms/
 │   ├── mk2.zip
 │   ├── sf2ce.zip

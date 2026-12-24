@@ -85,6 +85,7 @@ private:
     static void LaunchTestCoreCallback(void *pContext);
     static void LaunchGameCallback(void *pContext, unsigned nFileIndex);
     static void SettingsChangedCallback(void *pContext);
+    static void ScanGamesCallback(void *pContext);
     static void RestartSystemCallback(void *pContext);
     static void ShutdownSystemCallback(void *pContext);
     static void RetroTickCallback(void *pContext);
@@ -105,6 +106,9 @@ private:
     void RenderFullFrame(void);
     void RenderBootScreen(const char *pStatus, const char *pDetail);
     void ListRootDirectory(void);
+    boolean LoadGameListCache(void);
+    boolean SaveGameListCache(void);
+    void ScanAndCacheGames(boolean bShowDoneInMenu);
     void ScanDirectory(
         const char *pPath,
         unsigned nDepth,

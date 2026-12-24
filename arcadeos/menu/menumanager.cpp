@@ -25,6 +25,8 @@ CMenuManager::CMenuManager(void)
     m_pLaunchGameContext(0),
     m_pSettingsChanged(0),
     m_pSettingsChangedContext(0),
+    m_pScanGamesCallback(0),
+    m_pScanGamesContext(0),
     m_pRestartCallback(0),
     m_pRestartContext(0),
     m_pShutdownCallback(0),
@@ -167,6 +169,19 @@ void CMenuManager::SetSettingsChangedCallback(
 {
     m_pSettingsChanged = pCallback;
     m_pSettingsChangedContext = pContext;
+}
+
+void CMenuManager::SetScanGamesCallback(
+    TSystemActionCallback pCallback,
+    void *pContext)
+{
+    m_pScanGamesCallback = pCallback;
+    m_pScanGamesContext = pContext;
+}
+
+void CMenuManager::SetSettingsMessage(const char *pMsg)
+{
+    m_pSettingsMsg = pMsg;
 }
 
 void CMenuManager::SetRestartCallback(
@@ -375,9 +390,9 @@ void CMenuManager::MoveSelection(int nDirection)
     if (m_Page == MenuPageSettings)
     {
         if (nDirection < 0)
-            m_SettingsSelection = (m_SettingsSelection == 0) ? 7 : m_SettingsSelection - 1;
+            m_SettingsSelection = (m_SettingsSelection == 0) ? 8 : m_SettingsSelection - 1;
         else
-            m_SettingsSelection = (m_SettingsSelection == 7) ? 0 : m_SettingsSelection + 1;
+            m_SettingsSelection = (m_SettingsSelection == 8) ? 0 : m_SettingsSelection + 1;
         return;
     }
 
@@ -500,6 +515,12 @@ void CMenuManager::ConfirmSelection(void)
     {
         if (m_SettingsSelection == 3)
         {
+            if (m_pScanGamesCallback != 0)
+                m_pScanGamesCallback(m_pScanGamesContext);
+            return;
+        }
+        if (m_SettingsSelection == 4)
+        {
             m_bRemapping = TRUE;
             m_nRemapPort = 0;
             m_nRemapStep = 0;
@@ -507,7 +528,7 @@ void CMenuManager::ConfirmSelection(void)
             m_pSettingsMsg = 0;
             return;
         }
-        if (m_SettingsSelection == 4)
+        if (m_SettingsSelection == 5)
         {
             m_bRemapping = TRUE;
             m_nRemapPort = 1;
@@ -516,7 +537,7 @@ void CMenuManager::ConfirmSelection(void)
             m_pSettingsMsg = 0;
             return;
         }
-        if (m_SettingsSelection == 5 && m_pRetroHost != 0)
+        if (m_SettingsSelection == 6 && m_pRetroHost != 0)
         {
             m_pRetroHost->ResetPadMaps();
             m_pSettingsMsg = "Controls reset to default";
@@ -524,13 +545,13 @@ void CMenuManager::ConfirmSelection(void)
                 m_pSettingsChanged(m_pSettingsChangedContext);
             return;
         }
-        if (m_SettingsSelection == 6)
+        if (m_SettingsSelection == 7)
         {
             if (m_pRestartCallback != 0)
                 m_pRestartCallback(m_pRestartContext);
             return;
         }
-        if (m_SettingsSelection == 7)
+        if (m_SettingsSelection == 8)
         {
             if (m_pShutdownCallback != 0)
                 m_pShutdownCallback(m_pShutdownContext);
@@ -1342,22 +1363,24 @@ void CMenuManager::RenderSettingsPage(
     const char *pFilterName = (m_pRetroHost != 0)
         ? m_pRetroHost->GetVideoFilterName() : "Unavailable";
 
-    const char *Labels[8] =
+    const char *Labels[9] =
     {
         "Audio Output",
         "Sound",
         "Video Filter",
+        "Scan Games",
         "Remap Player 1",
         "Remap Player 2",
         "Reset Controls",
         "Restart System",
         "Shutdown"
     };
-    const char *Values[8] =
+    const char *Values[9] =
     {
         pOutName,
         pMuteText,
         pFilterName,
+        "RESCAN",
         "SET",
         "SET",
         "DEFAULT",
@@ -1366,13 +1389,13 @@ void CMenuManager::RenderSettingsPage(
     };
 
     unsigned nPadX = (nW >= 900) ? 44u : 20u;
-    unsigned nRowH = (nScale >= 2u) ? ((nH >= 700) ? 54u : 46u) : 28u;
-    unsigned nRowGap = (nScale >= 2u) ? ((nH >= 700) ? 10u : 8u) : 4u;
+    unsigned nRowH = (nScale >= 2u) ? ((nH >= 700) ? 46u : 40u) : 24u;
+    unsigned nRowGap = (nScale >= 2u) ? ((nH >= 700) ? 8u : 6u) : 4u;
     unsigned nStep = nRowH + nRowGap;
-    unsigned nTotalH = 8u * nStep - nRowGap;
+    unsigned nTotalH = 9u * nStep - nRowGap;
     unsigned nRowY = nY + ((nBodyH > nTotalH + 44u) ? ((nBodyH - 34u - nTotalH) / 2u) : 10u);
 
-    for (unsigned i = 0; i < 8; i++)
+    for (unsigned i = 0; i < 9; i++)
     {
         boolean bSelected = (i == m_SettingsSelection);
         if (bSelected)
