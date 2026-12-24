@@ -18,6 +18,7 @@
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 //
 #include "kernel.h"
+#include <circle/multicore.h>
 #include <circle/startup.h>
 
 int main (void)
@@ -41,7 +42,11 @@ int main (void)
 
 	case ShutdownHalt:
 	default:
+#ifdef ARM_ALLOW_MULTI_CORE
+		CMultiCoreSupport::HaltAll ();
+#else
 		halt ();
+#endif
 		return EXIT_HALT;
 	}
 }

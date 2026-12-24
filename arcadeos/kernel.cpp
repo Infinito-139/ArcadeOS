@@ -459,18 +459,36 @@ TShutdownMode CKernel::Run(void)
         if (UpdateDiagnostics())
             (void) 0;
 
-        if (m_bScreenDirty)
+        if (m_bScreenDirty && m_ShutdownMode == ShutdownNone)
         {
             RenderFullFrame();
             m_bScreenDirty = FALSE;
         }
-        else
+        else if (m_ShutdownMode == ShutdownNone)
         {
             m_Timer.MsDelay(2);
         }
     }
 
+#ifdef ARM_ALLOW_MULTI_CORE
+    m_VideoWorker.Flush();
+#endif
+    m_FrameTimer.Stop();
     m_Audio.Shutdown();
+
+    if (m_bSDMounted)
+    {
+        f_mount(0, "SD:", 0);
+        m_bSDMounted = FALSE;
+    }
+
+    if (m_ShutdownMode == ShutdownHalt)
+    {
+        m_ActLED.Off();
+        RenderBootScreen("SAFE TO POWER OFF", "You may now unplug power");
+        m_Timer.MsDelay(100);
+    }
+
     return m_ShutdownMode;
 }
 
@@ -608,7 +626,7 @@ void CKernel::ShutdownSystemCallback(void *pContext)
     CKernel *pThis = (CKernel *) pContext;
     if (pThis != 0)
     {
-        pThis->RenderBootScreen("SHUTTING DOWN...", "Safe to turn off after LED stops");
+        pThis->RenderBootScreen("SHUTTING DOWN...", "Please wait");
         pThis->m_ShutdownMode = ShutdownHalt;
     }
 }
