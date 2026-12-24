@@ -11,6 +11,7 @@
 #include "../audio/audiomanager.h"
 #include "../configmanager.h"
 #include "../input/inputmanager.h"
+#include "../video/ui_draw.h"
 #include "../video/video_blit.h"
 #include "../video/video_worker.h"
 #include "libretro.h"
@@ -67,6 +68,7 @@ public:
     void ResetPadMaps(void);
 
     void SetFrameTimer(CUserTimer *pFrameTimer);
+    void SetPadStyle(TPadGlyphStyle Style);
 
 #ifdef ARM_ALLOW_MULTI_CORE
     void SetVideoWorker(CVideoWorker *pWorker);
@@ -106,7 +108,11 @@ private:
         unsigned nCount,
         unsigned nSelected,
         const char *pStatusLine = 0,
-        boolean bStatusHighlight = FALSE);
+        boolean bStatusHighlight = FALSE,
+        boolean bUseLarge = FALSE,
+        unsigned nOverrideCardW = 0u,
+        unsigned nOverrideCardX = 0u,
+        unsigned nOverrideCardY = 0u);
     void SleepUntilUs(unsigned nTargetTicks);
     boolean UpdateExitHold(unsigned nNowTicks);
 
@@ -142,6 +148,7 @@ private:
     boolean m_bSwapRB;
     TVideoFilter m_VideoFilter;
     boolean m_bFight6;
+    TPadGlyphStyle m_PadStyle;
     unsigned m_PadMap[RETRO_MAX_PORTS][ARCADE_PAD_MAP_COUNT];
     boolean m_bExitBarWasDrawn;
     boolean m_bNeedClearBothPages;

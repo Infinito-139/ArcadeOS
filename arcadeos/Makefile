@@ -16,6 +16,7 @@ OBJS = main.o \
        menu/menumanager.o \
        audio/audiomanager.o \
        video/png_loader.o \
+       video/ui_font_data.o \
        video/video_worker.o \
        retro/retro_host.o \
        retro/test_core.o \
@@ -48,6 +49,7 @@ OBJS = main.o \
        menu/menumanager.o \
        audio/audiomanager.o \
        video/png_loader.o \
+       video/ui_font_data.o \
        video/video_worker.o \
        retro/retro_host.o \
        retro/test_core.o \

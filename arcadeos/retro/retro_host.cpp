@@ -5,7 +5,6 @@
 #include "../video/video_blit.h"
 
 #include <circle/bcmframebuffer.h>
-#include <circle/chargenerator.h>
 #include <circle/cputhrottle.h>
 #include <circle/string.h>
 #include <circle/synchronize.h>
@@ -17,6 +16,10 @@ static const char FromRetro[] = "RETRO";
 
 static const unsigned MAX_CONVERT_W = 640;
 static const unsigned MAX_CONVERT_H = 480;
+static const unsigned OVERLAY_MAX_W = 520;
+static const unsigned OVERLAY_MAX_H = 420;
+static u16 s_OverlayBgBuf[OVERLAY_MAX_W * OVERLAY_MAX_H];
+static u16 s_OverlayWorkBuf[OVERLAY_MAX_W * OVERLAY_MAX_H];
 static u16 s_ConvertBuf[MAX_CONVERT_W * MAX_CONVERT_H];
 static u16 s_RowBuf[BLIT_MAX_DST_W] __attribute__((aligned(4)));
 static u16 s_HRow0[BLIT_MAX_DST_W] __attribute__((aligned(4)));
@@ -60,6 +63,7 @@ CRetroHost::CRetroHost(
     m_bSwapRB(FALSE),
     m_VideoFilter(VideoFilterSharpBilinear),
     m_bFight6(FALSE),
+    m_PadStyle(PadStyleXbox),
     m_bExitBarWasDrawn(FALSE),
     m_bNeedClearBothPages(TRUE),
 #ifdef ARM_ALLOW_MULTI_CORE
@@ -195,47 +199,6 @@ unsigned CRetroHost::UpdateHoldMenus(unsigned nNowTicks)
     return 0u;
 }
 
-static void OverlayDrawTextCentered(u8 *pPage, unsigned nPitch, unsigned nDstW, unsigned nDstH,
-                                    int nCX, int nY, u16 col, const char *pText, unsigned nScale)
-{
-    if (pText == 0 || pText[0] == '\0' || nScale == 0) return;
-    static CCharGenerator s_Gen;
-    unsigned nBaseW = s_Gen.GetCharWidth();
-    unsigned nBaseH = s_Gen.GetCharHeight();
-    unsigned nGlyphW = nBaseW * nScale;
-    unsigned nLen = strlen(pText);
-    int nStartX = nCX - (int) ((nLen * nGlyphW) / 2u);
-
-    for (unsigned i = 0; i < nLen; i++)
-    {
-        int nCharX = nStartX + (int) (i * nGlyphW);
-        char ch = pText[i];
-        for (unsigned py = 0; py < nBaseH; py++)
-        {
-            CCharGenerator::TPixelLine Line = s_Gen.GetPixelLine(ch, py);
-            if (Line == 0) continue;
-            int dy0 = nY + (int) (py * nScale);
-            for (unsigned px = 0; px < nBaseW; px++)
-            {
-                if (!s_Gen.GetPixel(px, Line)) continue;
-                int dx0 = nCharX + (int) (px * nScale);
-                for (unsigned sy = 0; sy < nScale; sy++)
-                {
-                    int dy = dy0 + (int) sy;
-                    if (dy < 0 || dy >= (int) nDstH) continue;
-                    u16 *pRow = (u16 *) (pPage + (unsigned) dy * nPitch);
-                    for (unsigned sx = 0; sx < nScale; sx++)
-                    {
-                        int dx = dx0 + (int) sx;
-                        if (dx >= 0 && dx < (int) nDstW)
-                            pRow[dx] = col;
-                    }
-                }
-            }
-        }
-    }
-}
-
 void CRetroHost::DrawOverlayCard(
     u8 *pPageBase,
     unsigned nPitchBytes,
@@ -246,7 +209,11 @@ void CRetroHost::DrawOverlayCard(
     unsigned nCount,
     unsigned nSelected,
     const char *pStatusLine,
-    boolean bStatusHighlight)
+    boolean bStatusHighlight,
+    boolean bUseLarge,
+    unsigned nOverrideCardW,
+    unsigned nOverrideCardX,
+    unsigned nOverrideCardY)
 {
     u16 cPanel    = UILogicalToRGB565(UI_COLOR_PANEL);
     u16 cPanelDrk = UILogicalToRGB565(UI_COLOR_PANEL_DARK);
@@ -255,29 +222,34 @@ void CRetroHost::DrawOverlayCard(
     u16 cIce      = UILogicalToRGB565(UI_COLOR_AMBER);
     u16 cText     = UILogicalToRGB565(UI_COLOR_TEXT);
     u16 cDim      = UILogicalToRGB565(UI_COLOR_TEXT_DIM);
-    u16 cSelBot   = UILogicalToRGB565(COLOR2D(0, 114, 198));
+    u16 cSelBot   = UILogicalToRGB565(COLOR2D(0, 110, 194));
 
-    unsigned nScale = (nDstW >= 900 && nDstH >= 520) ? 2u : 1u;
-    unsigned nRowH = (nScale >= 2u) ? 54u : 34u;
-    unsigned nGap = (nScale >= 2u) ? 12u : 8u;
-    unsigned nCardW = (nScale >= 2u) ? 460u : 300u;
-    if (nCardW > nDstW - 40u) nCardW = nDstW - 40u;
-    unsigned nTitleH = (nScale >= 2u) ? 68u : 42u;
-    unsigned nStatusH = (pStatusLine != 0 && pStatusLine[0] != '\0') ? 22u : 0u;
-    unsigned nFooterH = (nScale >= 2u) ? 38u : 26u;
+    boolean bLarge = (nOverrideCardW > 0u) ? bUseLarge : (nDstW >= 900 && nDstH >= 520);
+    const TUIFont &TitleFont = bLarge ? UIFontLarge : UIFontMedium;
+    const TUIFont &ItemFont  = bLarge ? UIFontMedium : UIFontSmall;
+
+    unsigned nRowH = bLarge ? 52u : 34u;
+    unsigned nGap = bLarge ? 12u : 8u;
+    unsigned nCardW = (nOverrideCardW > 0u) ? nOverrideCardW : (bLarge ? 460u : 310u);
+    if (nOverrideCardW == 0u && nCardW > nDstW - 40u) nCardW = nDstW - 40u;
+    unsigned nTitleH = bLarge ? 66u : 44u;
+    unsigned nStatusH = (pStatusLine != 0 && pStatusLine[0] != '\0') ? 26u : 0u;
+    unsigned nFooterH = bLarge ? 44u : 32u;
     unsigned nCardH = nTitleH + 16u + nCount * nRowH + (nCount - 1u) * nGap + 16u + nStatusH + nFooterH;
-    unsigned nCardX = (nDstW - nCardW) / 2u;
-    unsigned nCardY = (nDstH - nCardH) / 2u;
+    unsigned nCardX = (nOverrideCardW > 0u) ? nOverrideCardX : ((nDstW - nCardW) / 2u);
+    unsigned nCardY = (nOverrideCardW > 0u) ? nOverrideCardY : ((nDstH - nCardH) / 2u);
 
-    UIRawRoundGradientV(pPageBase, nPitchBytes, nDstW, nDstH, nCardX, nCardY, nCardW, nCardH, 10u, cPanel, cPanelDrk);
-    UIRawRoundOutline(pPageBase, nPitchBytes, nDstW, nDstH, nCardX, nCardY, nCardW, nCardH, 10u, cAccent);
+    UIRawRoundShadow(pPageBase, nPitchBytes, nDstW, nDstH, nCardX, nCardY, nCardW, nCardH, 12u);
+    UIRawRoundGradientV(pPageBase, nPitchBytes, nDstW, nDstH, nCardX, nCardY, nCardW, nCardH, 12u, cPanel, cPanelDrk);
+    UIRawRoundTopHighlight(pPageBase, nPitchBytes, nDstW, nDstH, nCardX, nCardY, nCardW, nCardH, 12u);
+    UIRawRoundOutline(pPageBase, nPitchBytes, nDstW, nDstH, nCardX, nCardY, nCardW, nCardH, 12u, cAccent);
 
-    OverlayDrawTextCentered(
+    UIRawTextAA(
         pPageBase, nPitchBytes, nDstW, nDstH,
         (int) (nCardX + nCardW / 2u),
-        (int) (nCardY + (nTitleH - 16u * nScale) / 2u + 2),
-        cIce, pTitle, nScale);
-    UIRawRoundRect(pPageBase, nPitchBytes, nDstW, nDstH, nCardX + 20, nCardY + nTitleH, nCardW - 40, 2, 0u, cBorder);
+        (int) (nCardY + ((nTitleH > TitleFont.nLineHeight) ? ((nTitleH - TitleFont.nLineHeight) / 2u) : 0u)),
+        cIce, pTitle, TitleFont, C2DGraphics::AlignCenter);
+    UIRawRoundRect(pPageBase, nPitchBytes, nDstW, nDstH, nCardX + 24, nCardY + nTitleH, nCardW - 48, 1, 0u, cBorder);
 
     unsigned nRowY = nCardY + nTitleH + 16u;
     unsigned nPadX = 24u;
@@ -286,40 +258,55 @@ void CRetroHost::DrawOverlayCard(
         boolean bSel = (i == nSelected);
         if (bSel)
         {
-            UIRawRoundGradientV(pPageBase, nPitchBytes, nDstW, nDstH, nCardX + nPadX, nRowY, nCardW - nPadX * 2, nRowH, 6u, cAccent, cSelBot);
+            UIRawRoundShadow(pPageBase, nPitchBytes, nDstW, nDstH, nCardX + nPadX, nRowY, nCardW - nPadX * 2, nRowH, 7u);
+            UIRawRoundGradientV(pPageBase, nPitchBytes, nDstW, nDstH, nCardX + nPadX, nRowY, nCardW - nPadX * 2, nRowH, 7u, cAccent, cSelBot);
+            UIRawRoundTopHighlight(pPageBase, nPitchBytes, nDstW, nDstH, nCardX + nPadX, nRowY, nCardW - nPadX * 2, nRowH, 7u);
             if (nRowH > 12u)
-                UIRawRoundRect(pPageBase, nPitchBytes, nDstW, nDstH, nCardX + nPadX + 4, nRowY + 6, 4, nRowH - 12u, 2u, cText);
-            UIRawRoundOutline(pPageBase, nPitchBytes, nDstW, nDstH, nCardX + nPadX, nRowY, nCardW - nPadX * 2, nRowH, 6u, cIce);
+                UIRawRoundRect(pPageBase, nPitchBytes, nDstW, nDstH, nCardX + nPadX + 5, nRowY + 6, 4, nRowH - 12u, 2u, cText);
+            UIRawRoundOutline(pPageBase, nPitchBytes, nDstW, nDstH, nCardX + nPadX, nRowY, nCardW - nPadX * 2, nRowH, 7u, cIce);
         }
         else
         {
-            UIRawRoundRect(pPageBase, nPitchBytes, nDstW, nDstH, nCardX + nPadX, nRowY, nCardW - nPadX * 2, nRowH, 6u, cPanelDrk);
-            UIRawRoundOutline(pPageBase, nPitchBytes, nDstW, nDstH, nCardX + nPadX, nRowY, nCardW - nPadX * 2, nRowH, 6u, cBorder);
+            UIRawRoundRect(pPageBase, nPitchBytes, nDstW, nDstH, nCardX + nPadX, nRowY, nCardW - nPadX * 2, nRowH, 7u, cPanelDrk);
+            UIRawRoundOutline(pPageBase, nPitchBytes, nDstW, nDstH, nCardX + nPadX, nRowY, nCardW - nPadX * 2, nRowH, 7u, cBorder);
         }
 
-        OverlayDrawTextCentered(
+        UIRawTextAA(
             pPageBase, nPitchBytes, nDstW, nDstH,
             (int) (nCardX + nCardW / 2u),
-            (int) (nRowY + (nRowH - 16u * nScale) / 2u),
-            bSel ? cText : cDim, ppItems[i], nScale);
+            (int) (nRowY + ((nRowH > ItemFont.nLineHeight) ? ((nRowH - ItemFont.nLineHeight) / 2u) : 0u)),
+            bSel ? cText : cDim, ppItems[i], ItemFont, C2DGraphics::AlignCenter);
 
         nRowY += nRowH + nGap;
     }
 
     if (pStatusLine != 0 && pStatusLine[0] != '\0')
     {
-        OverlayDrawTextCentered(
+        UIRawTextAA(
             pPageBase, nPitchBytes, nDstW, nDstH,
             (int) (nCardX + nCardW / 2u),
             (int) (nCardY + nCardH - nFooterH - nStatusH + 2u),
-            bStatusHighlight ? cIce : cDim, pStatusLine, 1u);
+            bStatusHighlight ? cIce : cDim, pStatusLine, UIFontSmall, C2DGraphics::AlignCenter);
     }
 
-    OverlayDrawTextCentered(
-        pPageBase, nPitchBytes, nDstW, nDstH,
-        (int) (nCardX + nCardW / 2u),
-        (int) (nCardY + nCardH - nFooterH + (nFooterH - 16u) / 2u),
-        cDim, "A: SELECT   B: RESUME", 1u);
+    // Crisp anti-aliased pill hints centered in the dialog footer.
+    {
+        unsigned nBg = UILogicalToRGB565(UI_COLOR_BG);
+        unsigned nBtnH = bLarge ? 24u : 20u;
+        unsigned nBtnY = nCardY + nCardH - nFooterH + (nFooterH - nBtnH) / 2u;
+        unsigned nLblY = nCardY + nCardH - nFooterH + ((nFooterH > UIFontSmall.nLineHeight) ? ((nFooterH - UIFontSmall.nLineHeight) / 2u) : 0u);
+        unsigned nGroupW = 24u + 6u + UIMeasureText(UIFontSmall, "SELECT") + 20u + 24u + 6u + UIMeasureText(UIFontSmall, "RESUME");
+        unsigned nCurX = nCardX + ((nCardW > nGroupW) ? ((nCardW - nGroupW) / 2u) : 12u);
+
+        UIRawPadGlyphPill(pPageBase, nPitchBytes, nDstW, nDstH, nCurX, nBtnY, 24u, nBtnH, cAccent, cIce, (u16) nBg, m_PadStyle, 0u, UIFontSmall);
+        nCurX += 30u;
+        UIRawTextAA(pPageBase, nPitchBytes, nDstW, nDstH, (int) nCurX, (int) nLblY, cText, "SELECT", UIFontSmall);
+        nCurX += UIMeasureText(UIFontSmall, "SELECT") + 20u;
+
+        UIRawPadGlyphPill(pPageBase, nPitchBytes, nDstW, nDstH, nCurX, nBtnY, 24u, nBtnH, cPanelDrk, cAccent, cIce, m_PadStyle, 1u, UIFontSmall);
+        nCurX += 30u;
+        UIRawTextAA(pPageBase, nPitchBytes, nDstW, nDstH, (int) nCurX, (int) nLblY, cDim, "RESUME", UIFontSmall);
+    }
 }
 
 // Returns selected item index (0..2) or 0xFF if dismissed with B/ESC.
@@ -413,11 +400,69 @@ unsigned CRetroHost::RunOverlayMenu(
     boolean bPrevBack = m_bRawBackDown || m_bEscapePressed;
     m_bEscapePressed = FALSE;
 
+    // Dim the paused game frame ONCE with a soft deep-blue tint so the modal pops cleanly.
+    UIRawDimBackdrop(pPageBase, nPitch, nDstW, nDstH, UILogicalToRGB565(COLOR2D(0, 18, 48)), 9u);
+
+    // Snapshot the dimmed card bounding box into RAM so every selection change
+    // renders offscreen and blits atomically on VBlank (zero flicker & zero shadow buildup).
+    boolean bLarge = (nDstW >= 900 && nDstH >= 520);
+    unsigned nRowH = bLarge ? 52u : 34u;
+    unsigned nGap = bLarge ? 12u : 8u;
+    unsigned nCardW = bLarge ? 460u : 310u;
+    if (nCardW > nDstW - 40u) nCardW = nDstW - 40u;
+    unsigned nTitleH = bLarge ? 66u : 44u;
+    unsigned nStatusH = (pStatusLine != 0 && pStatusLine[0] != '\0') ? 26u : 0u;
+    unsigned nFooterH = bLarge ? 44u : 32u;
+    unsigned nCardH = nTitleH + 16u + 3u * nRowH + 2u * nGap + 16u + nStatusH + nFooterH;
+    unsigned nCardX = (nDstW - nCardW) / 2u;
+    unsigned nCardY = (nDstH - nCardH) / 2u;
+
+    unsigned nBoxX = (nCardX >= 6u) ? (nCardX - 6u) : 0u;
+    unsigned nBoxY = (nCardY >= 6u) ? (nCardY - 6u) : 0u;
+    unsigned nBoxW = nCardW + 16u;
+    unsigned nBoxH = nCardH + 16u;
+    if (nBoxX + nBoxW > nDstW) nBoxW = nDstW - nBoxX;
+    if (nBoxY + nBoxH > nDstH) nBoxH = nDstH - nBoxY;
+    boolean bOffscreen = (nBoxW <= OVERLAY_MAX_W && nBoxH <= OVERLAY_MAX_H);
+    if (bOffscreen)
+    {
+        for (unsigned ry = 0; ry < nBoxH; ry++)
+        {
+            memcpy(s_OverlayBgBuf + ry * nBoxW,
+                   pPageBase + (nBoxY + ry) * nPitch + nBoxX * 2u,
+                   nBoxW * 2u);
+        }
+    }
+
     while (!bDone && !m_bExitRequested)
     {
         if (bDirty)
         {
-            DrawOverlayCard(pPageBase, nPitch, nDstW, nDstH, pTitle, ppItems, 3u, nSel, pStatusLine, bStatusHighlight);
+            if (bOffscreen)
+            {
+                // Draw cleanly on RAM scratch buffer centered inside the box.
+                memcpy(s_OverlayWorkBuf, s_OverlayBgBuf, nBoxW * nBoxH * 2u);
+                DrawOverlayCard((u8 *) s_OverlayWorkBuf, nBoxW * 2u, nBoxW, nBoxH,
+                                pTitle, ppItems, 3u, nSel, pStatusLine, bStatusHighlight,
+                                bLarge, nCardW, nCardX - nBoxX, nCardY - nBoxY);
+#ifdef ARM_ALLOW_MULTI_CORE
+                CVideoWorker::LockMailbox();
+#endif
+                pFB->WaitForVerticalSync();
+#ifdef ARM_ALLOW_MULTI_CORE
+                CVideoWorker::UnlockMailbox();
+#endif
+                for (unsigned ry = 0; ry < nBoxH; ry++)
+                {
+                    memcpy(pPageBase + (nBoxY + ry) * nPitch + nBoxX * 2u,
+                           s_OverlayWorkBuf + ry * nBoxW,
+                           nBoxW * 2u);
+                }
+            }
+            else
+            {
+                DrawOverlayCard(pPageBase, nPitch, nDstW, nDstH, pTitle, ppItems, 3u, nSel, pStatusLine, bStatusHighlight);
+            }
             bDirty = FALSE;
         }
 
@@ -559,6 +604,11 @@ void CRetroHost::ResetPadMaps(void)
 void CRetroHost::SetFrameTimer(CUserTimer *pFrameTimer)
 {
     m_pFrameTimer = pFrameTimer;
+}
+
+void CRetroHost::SetPadStyle(TPadGlyphStyle Style)
+{
+    m_PadStyle = Style;
 }
 
 void CRetroHost::SleepUntilUs(unsigned nTargetTicks)

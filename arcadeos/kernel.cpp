@@ -372,51 +372,64 @@ void CKernel::RenderBootScreen(const char *pStatus, const char *pDetail)
     unsigned nTitleScale = (nW >= 1100) ? 3u : 2u;
     unsigned nSubScale = (nH >= 700) ? 2u : 1u;
 
-    UIDrawGradientV(*m_pGraphics, 0, 0, nW, nH, UI_COLOR_HEADER, UI_COLOR_BG);
+    UIDrawArcadeBackground(*m_pGraphics);
 
     unsigned nCardW = (nW > 120) ? (nW - 120) : nW;
     if (nCardW > 760) nCardW = 760;
-    unsigned nCardH = (nH >= 700) ? 240u : 168u;
+    unsigned nCardH = (nH >= 700) ? 240u : 176u;
     unsigned nCardX = (nW - nCardW) / 2;
     unsigned nCardY = (nH - nCardH) / 2;
 
-    UIDrawRoundGradientV(*m_pGraphics, nCardX, nCardY, nCardW, nCardH, 10u, UI_COLOR_PANEL, UI_COLOR_PANEL_DARK);
-    UIDrawRoundOutline(*m_pGraphics, nCardX, nCardY, nCardW, nCardH, 10u, UI_COLOR_BORDER);
+    UIDrawRoundShadow(*m_pGraphics, nCardX, nCardY, nCardW, nCardH, 12u);
+    UIDrawRoundGradientV(*m_pGraphics, nCardX, nCardY, nCardW, nCardH, 12u, UI_COLOR_PANEL, UI_COLOR_PANEL_DARK);
+    UIDrawRoundTopHighlight(*m_pGraphics, nCardX, nCardY, nCardW, nCardH, 12u);
+    UIDrawRoundOutline(*m_pGraphics, nCardX, nCardY, nCardW, nCardH, 12u, UI_COLOR_BORDER);
 
-    unsigned nTitleY = nCardY + ((nH >= 700) ? 36u : 22u);
-    UIDrawTextScaled(
+    const TUIFont &TitleFont = (nTitleScale >= 3u) ? UIFontXL : UIFontLarge;
+    const TUIFont &SubFont   = (nSubScale >= 2u) ? UIFontMedium : UIFontSmall;
+
+    unsigned nTitleY = nCardY + ((nH >= 700) ? 38u : 24u);
+    UIDrawTextAA(
+        *m_pGraphics,
+        (int) (nW / 2 + 2),
+        (int) (nTitleY + 2),
+        COLOR2D(0, 28, 66),
+        "ARCADE OS",
+        TitleFont,
+        C2DGraphics::AlignCenter);
+    UIDrawTextAA(
         *m_pGraphics,
         (int) (nW / 2),
         (int) nTitleY,
         UI_COLOR_ACCENT,
         "ARCADE OS",
-        nTitleScale,
+        TitleFont,
         C2DGraphics::AlignCenter);
 
-    unsigned nLineY = nTitleY + 16u * nTitleScale + ((nH >= 700) ? 24u : 14u);
-    m_pGraphics->DrawRect(nCardX + 40, nLineY, nCardW - 80, 2, UI_COLOR_BORDER);
+    unsigned nLineY = nTitleY + TitleFont.nLineHeight + ((nH >= 700) ? 22u : 14u);
+    m_pGraphics->DrawRect(nCardX + 48, nLineY, nCardW - 96, 1, UI_COLOR_BORDER);
 
     unsigned nStatusY = nLineY + ((nH >= 700) ? 22u : 14u);
-    UIDrawTextScaled(
+    UIDrawTextAA(
         *m_pGraphics,
         (int) (nW / 2),
         (int) nStatusY,
         UI_COLOR_AMBER,
         pStatus,
-        nSubScale,
+        SubFont,
         C2DGraphics::AlignCenter);
 
     if (pDetail != 0 && pDetail[0] != '\0')
     {
-        unsigned nDetailY = nStatusY + 16u * nSubScale + ((nH >= 700) ? 14u : 8u);
-        UIDrawTextFit(
+        unsigned nDetailY = nStatusY + SubFont.nLineHeight + ((nH >= 700) ? 14u : 8u);
+        UIDrawTextAAFit(
             *m_pGraphics,
-            nW / 2,
-            nDetailY,
+            (int) (nW / 2),
+            (int) nDetailY,
             nCardW - 48,
             UI_COLOR_TEXT_DIM,
             pDetail,
-            1u,
+            UIFontSmall,
             C2DGraphics::AlignCenter);
     }
 
@@ -602,9 +615,27 @@ void CKernel::PollUSBDevices(void)
 
             m_pGamePad[i]->RegisterRemovedHandler(GamePadRemovedHandler, this);
             m_pGamePad[i]->RegisterStatusHandler(GamePadStatusHandler);
+            TPadGlyphStyle Style = PadStyleXbox;
+            CUSBDevice *pUSBDev = m_pGamePad[i]->GetDevice();
+            if (pUSBDev != 0)
+            {
+                const TUSBDeviceDescriptor *pDesc = pUSBDev->GetDeviceDescriptor();
+                if (pDesc != 0)
+                {
+                    if (pDesc->idVendor == 0x054Cu)
+                        Style = PadStylePlayStation;
+                    else if (pDesc->idVendor == 0x057Eu)
+                        Style = PadStyleNintendo;
+                }
+            }
             boolean bKnown = (m_pGamePad[i]->GetProperties() & GamePadPropertyIsKnown) != 0;
             m_RetroHost.SetPortIsKnownGamePad(i, bKnown);
+            if (i == 0)
+                m_RetroHost.SetPadStyle(Style);
             m_Menu.SetPortIsKnownGamePad(i, bKnown);
+            m_Menu.SetGamepadStyle(i, Style);
+            m_Menu.SetGamepadConnected(i, TRUE);
+            m_bScreenDirty = TRUE;
 
             m_Logger.Write(FromKernel, LogNotice, "USB gamepad detected");
         }
@@ -892,6 +923,11 @@ void CKernel::GamePadRemovedHandler(
         {
             pThis->m_InputManager.GamePadDisconnected(i);
             pThis->m_pGamePad[i] = 0;
+            pThis->m_Menu.SetGamepadConnected(i, FALSE);
+            pThis->m_Menu.SetGamepadStyle(i, PadStyleXbox);
+            if (i == 0)
+                pThis->m_RetroHost.SetPadStyle(PadStyleXbox);
+            pThis->m_bScreenDirty = TRUE;
             CLogger::Get()->Write(FromKernel, LogNotice, "USB gamepad removed");
             break;
         }

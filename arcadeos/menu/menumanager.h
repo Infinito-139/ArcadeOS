@@ -8,6 +8,7 @@
 #include "../input/inputaction.h"
 #include "../retro/retro_host.h"
 #include "../video/png_loader.h"
+#include "../video/ui_draw.h"
 #include "../zipreader.h"
 
 enum TMenuPage
@@ -56,6 +57,8 @@ public:
     void SetRestartCallback(TSystemActionCallback pCallback, void *pContext);
     void SetShutdownCallback(TSystemActionCallback pCallback, void *pContext);
     void SetPortIsKnownGamePad(unsigned nPort, boolean bIsKnown);
+    void SetGamepadConnected(unsigned nPort, boolean bConnected);
+    void SetGamepadStyle(unsigned nPort, TPadGlyphStyle Style);
 
     boolean HandleAction(TInputAction Action);
     boolean HandleEvent(const TInputEvent *pEvent, const CInputManager *pInputManager = 0);
@@ -122,6 +125,8 @@ private:
     TZipVerifyResult m_VerifyResult;
 
     boolean m_bPortKnownGamePad[INPUT_MAX_GAMEPADS];
+    boolean m_bPortConnected[INPUT_MAX_GAMEPADS];
+    TPadGlyphStyle m_PortStyle[INPUT_MAX_GAMEPADS];
     boolean m_bRemapping;
     unsigned m_nRemapPort;
     unsigned m_nRemapStep;

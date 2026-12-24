@@ -47,7 +47,11 @@ CMenuManager::CMenuManager(void)
     for (unsigned i = 0; i < ZIP_INVENTORY_MAX_FILES; i++)
         m_SortedOrder[i] = i;
     for (unsigned i = 0; i < INPUT_MAX_GAMEPADS; i++)
+    {
         m_bPortKnownGamePad[i] = FALSE;
+        m_bPortConnected[i] = FALSE;
+        m_PortStyle[i] = PadStyleXbox;
+    }
 }
 
 void CMenuManager::SetZipInventory(const TZipInventory *pInventory)
@@ -204,6 +208,18 @@ void CMenuManager::SetPortIsKnownGamePad(unsigned nPort, boolean bIsKnown)
 {
     if (nPort < INPUT_MAX_GAMEPADS)
         m_bPortKnownGamePad[nPort] = bIsKnown;
+}
+
+void CMenuManager::SetGamepadConnected(unsigned nPort, boolean bConnected)
+{
+    if (nPort < INPUT_MAX_GAMEPADS)
+        m_bPortConnected[nPort] = bConnected;
+}
+
+void CMenuManager::SetGamepadStyle(unsigned nPort, TPadGlyphStyle Style)
+{
+    if (nPort < INPUT_MAX_GAMEPADS)
+        m_PortStyle[nPort] = Style;
 }
 
 unsigned CMenuManager::GetGameListCount(void) const
@@ -733,34 +749,68 @@ void CMenuManager::RenderFrame(C2DGraphics &Graphics, const char *pPageTitle)
     unsigned nHeaderH = bTall ? 68u : 46u;
     unsigned nTitleScale = (nW >= 1000) ? 2u : 1u;
 
-    // Fundo com gradiente vertical mantendo a paleta azul MAME
-    UIDrawGradientV(Graphics, 0, 0, nW, nH, UI_COLOR_HEADER, UI_COLOR_BG);
+    // Fundo com gradiente vertical + grade diagonal sutil estilo arcade
+    UIDrawArcadeBackground(Graphics);
 
     // Barra superior estilo Pandora Box (tons puros do logo MAME)
-    UIDrawGradientV(Graphics, 0, 0, nW, nHeaderH, COLOR2D(0, 102, 188), UI_COLOR_HEADER);
-    Graphics.DrawRect(0, nHeaderH - 3, nW, 3, UI_COLOR_ACCENT);
+    UIDrawGradientV(Graphics, 0, 0, nW, nHeaderH, COLOR2D(0, 108, 198), UI_COLOR_HEADER);
+    Graphics.DrawRect(0, nHeaderH - 2, nW, 2, UI_COLOR_ACCENT);
+    // Sombra suave logo abaixo do header
+    {
+        u8 *pBuf = (u8 *) Graphics.GetBuffer();
+        if (pBuf != 0)
+            UIRawRoundRectAlpha(pBuf, nW * 2u, nW, nH, 0, nHeaderH, nW, 5u, 0u, UILogicalToRGB565(COLOR2D(0, 12, 34)), 5u);
+    }
 
-    unsigned nLogoY = (nHeaderH > 16u * nTitleScale)
-        ? ((nHeaderH - 3 - 16u * nTitleScale) / 2u) : 6u;
-    unsigned nPad = (nW >= 960) ? 20u : 12u;
+    const TUIFont &LogoFont = (nTitleScale >= 2u) ? UIFontLarge : UIFontMedium;
+    unsigned nLogoY = (nHeaderH > LogoFont.nLineHeight)
+        ? ((nHeaderH - 2 - LogoFont.nLineHeight) / 2u) : 6u;
+    unsigned nPad = (nW >= 960) ? 22u : 12u;
 
-    // Sombra sutil + logo ARCADE OS grande
-    if (nTitleScale >= 2u)
-        UIDrawTextScaled(Graphics, (int) (nPad + 2), (int) (nLogoY + 2), COLOR2D(0, 52, 108), "ARCADE OS", nTitleScale);
-    UIDrawTextScaled(Graphics, (int) nPad, (int) nLogoY, UI_COLOR_TEXT, "ARCADE OS", nTitleScale);
+    // Emblema geometrico estilo MAME + logo ARCADE OS anti-aliased
+    unsigned nEmblemSize = bTall ? 40u : 30u;
+    unsigned nEmblemY = (nHeaderH - 2 > nEmblemSize) ? ((nHeaderH - 2 - nEmblemSize) / 2u) : 4u;
+    UIDrawArcadeEmblem(Graphics, nPad, nEmblemY, nEmblemSize);
+    unsigned nLogoX = nPad + nEmblemSize + 12u;
+    UIDrawTextAA(Graphics, (int) (nLogoX + 2), (int) (nLogoY + 2), COLOR2D(0, 32, 74), "ARCADE OS", LogoFont);
+    UIDrawTextAA(Graphics, (int) nLogoX, (int) nLogoY, UI_COLOR_TEXT, "ARCADE OS", LogoFont);
 
     // Secao atual no canto direito do header
-    unsigned nPageScale = (nH >= 680) ? 2u : 1u;
-    unsigned nSubY = (nHeaderH > 16u * nPageScale)
-        ? ((nHeaderH - 3 - 16u * nPageScale) / 2u) : 6u;
-    UIDrawTextScaled(
+    const TUIFont &PageFont = (nH >= 680) ? UIFontMedium : UIFontSmall;
+    unsigned nSubY = (nHeaderH > PageFont.nLineHeight)
+        ? ((nHeaderH - 2 - PageFont.nLineHeight) / 2u) : 6u;
+    UIDrawTextAA(
         Graphics,
         (int) (nW - nPad),
         (int) nSubY,
         UI_COLOR_AMBER,
         pPageTitle,
-        nPageScale,
+        PageFont,
         C2DGraphics::AlignRight);
+
+    // Indicadores compactos de controles conectados (P1 / P2)
+    if (nW >= 720)
+    {
+        unsigned nTitleW = UIMeasureText(PageFont, pPageTitle);
+        unsigned nPillH = bTall ? 26u : 22u;
+        unsigned nPillW = 40u;
+        unsigned nPillY = (nHeaderH - 2 > nPillH) ? ((nHeaderH - 2 - nPillH) / 2u) : 6u;
+        unsigned nP2X = nW - nPad - nTitleW - 20u - nPillW;
+        unsigned nP1X = nP2X - 8u - nPillW;
+
+        boolean bP1 = m_bPortConnected[0];
+        boolean bP2 = m_bPortConnected[1];
+        UIDrawPill(Graphics, nP1X, nPillY, nPillW, nPillH,
+                   bP1 ? UI_COLOR_SELECT_BG : UI_COLOR_PANEL_DARK,
+                   bP1 ? UI_COLOR_AMBER : UI_COLOR_HEADER,
+                   bP1 ? UI_COLOR_TEXT : COLOR2D(104, 152, 204),
+                   "P1", 1);
+        UIDrawPill(Graphics, nP2X, nPillY, nPillW, nPillH,
+                   bP2 ? UI_COLOR_SELECT_BG : UI_COLOR_PANEL_DARK,
+                   bP2 ? UI_COLOR_AMBER : UI_COLOR_HEADER,
+                   bP2 ? UI_COLOR_TEXT : COLOR2D(104, 152, 204),
+                   "P2", 1);
+    }
 }
 
 void CMenuManager::RenderMainPage(
@@ -841,29 +891,37 @@ void CMenuManager::RenderGamesPage(
     unsigned nGap = bSplit ? 18u : 10u;
 
     // Footer estilo arcade com badges dos botoes
+    UIDrawRoundShadow(Graphics, nX, nFooterY, nW, nFooterH, 8u);
     UIDrawRoundRect(Graphics, nX, nFooterY, nW, nFooterH, 8u, UI_COLOR_PANEL_DARK);
+    UIDrawRoundTopHighlight(Graphics, nX, nFooterY, nW, nFooterH, 8u);
     UIDrawRoundOutline(Graphics, nX, nFooterY, nW, nFooterH, 8u, UI_COLOR_BORDER);
     {
         unsigned nBtnH = bTall ? 28u : 20u;
-        unsigned nBtnY = nFooterY + (nFooterH - nBtnH) / 2u + 1u;
-        unsigned nLblY = nFooterY + (nFooterH - 16u) / 2u + 1u;
-        unsigned nCurX = nX + 12u;
+        unsigned nBtnY = nFooterY + (nFooterH - nBtnH) / 2u;
+        unsigned nLblY = nFooterY + ((nFooterH > UIFontSmall.nLineHeight) ? ((nFooterH - UIFontSmall.nLineHeight) / 2u) : 0u);
+        unsigned nCurX = nX + 14u;
 
-        UIDrawPill(Graphics, nCurX, nBtnY, 28, nBtnH, UI_COLOR_ACCENT, UI_COLOR_AMBER, UI_COLOR_BG, "A", 1);
-        nCurX += 34;
-        UIDrawTextScaled(Graphics, (int) nCurX, (int) nLblY, UI_COLOR_TEXT, "PLAY", 1);
-        nCurX += (nW >= 900) ? 70u : 56u;
+        TPadGlyphStyle PadStyle = m_bPortConnected[0] ? m_PortStyle[0] : PadStyleXbox;
+        const char *pSelLbl = "SELECT";
+        UIGetPadLabels(PadStyle, 0, 0, &pSelLbl);
+        unsigned nSelW = UIMeasureText(UIFontSmall, pSelLbl) + 22u;
+        if (nSelW < 30u) nSelW = 30u;
 
-        UIDrawPill(Graphics, nCurX, nBtnY, 64, nBtnH, UI_COLOR_PANEL, UI_COLOR_ACCENT, UI_COLOR_AMBER, "SELECT", 1);
-        nCurX += 70;
-        UIDrawTextScaled(Graphics, (int) nCurX, (int) nLblY, UI_COLOR_TEXT, "SETTINGS", 1);
-        nCurX += (nW >= 900) ? 98u : 80u;
+        UIDrawPadGlyphPill(Graphics, nCurX, nBtnY, 28, nBtnH, UI_COLOR_ACCENT, UI_COLOR_AMBER, UI_COLOR_BG, PadStyle, 0u, 1);
+        nCurX += 36;
+        UIDrawTextAA(Graphics, (int) nCurX, (int) nLblY, UI_COLOR_TEXT, "PLAY", UIFontSmall);
+        nCurX += UIMeasureText(UIFontSmall, "PLAY") + 22u;
+
+        UIDrawPadGlyphPill(Graphics, nCurX, nBtnY, nSelW, nBtnH, UI_COLOR_PANEL, UI_COLOR_ACCENT, UI_COLOR_AMBER, PadStyle, 2u, 1);
+        nCurX += nSelW + 8u;
+        UIDrawTextAA(Graphics, (int) nCurX, (int) nLblY, UI_COLOR_TEXT, "SETTINGS", UIFontSmall);
+        nCurX += UIMeasureText(UIFontSmall, "SETTINGS") + 22u;
 
         if (nW >= 760)
         {
-            UIDrawPill(Graphics, nCurX, nBtnY, 88, nBtnH, UI_COLOR_PANEL, UI_COLOR_BORDER, UI_COLOR_TEXT_DIM, "LEFT/RIGHT", 1);
-            nCurX += 94;
-            UIDrawTextScaled(Graphics, (int) nCurX, (int) nLblY, UI_COLOR_TEXT_DIM, "PAGE", 1);
+            UIDrawPill(Graphics, nCurX, nBtnY, 108, nBtnH, UI_COLOR_PANEL, UI_COLOR_BORDER, UI_COLOR_TEXT_DIM, "LEFT/RIGHT", 1);
+            nCurX += 116;
+            UIDrawTextAA(Graphics, (int) nCurX, (int) nLblY, UI_COLOR_TEXT_DIM, "PAGE", UIFontSmall);
         }
     }
 
@@ -872,8 +930,10 @@ void CMenuManager::RenderGamesPage(
 
     if (nCount == 0)
     {
-        UIDrawRoundGradientV(Graphics, nX, nY, nW, nBodyH, 8u, UI_COLOR_PANEL, UI_COLOR_PANEL_DARK);
-        UIDrawRoundOutline(Graphics, nX, nY, nW, nBodyH, 8u, UI_COLOR_BORDER);
+        UIDrawRoundShadow(Graphics, nX, nY, nW, nBodyH, 10u);
+        UIDrawRoundGradientV(Graphics, nX, nY, nW, nBodyH, 10u, UI_COLOR_PANEL, UI_COLOR_PANEL_DARK);
+        UIDrawRoundTopHighlight(Graphics, nX, nY, nW, nBodyH, 10u);
+        UIDrawRoundOutline(Graphics, nX, nY, nW, nBodyH, 10u, UI_COLOR_BORDER);
         UIDrawTextScaled(
             Graphics,
             (int) (nX + nW / 2),
@@ -923,10 +983,13 @@ void CMenuManager::RenderGamesPage(
     }
 
     // Painel da lista de jogos
-    UIDrawRoundGradientV(Graphics, nListX, nListY, nListW, nListH, 8u, UI_COLOR_PANEL, UI_COLOR_PANEL_DARK);
-    UIDrawRoundOutline(Graphics, nListX, nListY, nListW, nListH, 8u, UI_COLOR_BORDER);
+    UIDrawRoundShadow(Graphics, nListX, nListY, nListW, nListH, 10u);
+    UIDrawRoundGradientV(Graphics, nListX, nListY, nListW, nListH, 10u, UI_COLOR_PANEL, UI_COLOR_PANEL_DARK);
+    UIDrawRoundTopHighlight(Graphics, nListX, nListY, nListW, nListH, 10u);
+    UIDrawRoundOutline(Graphics, nListX, nListY, nListW, nListH, 10u, UI_COLOR_BORDER);
 
-    unsigned nRowH = (nListScale >= 2u) ? ((nH >= 900) ? 50u : 44u) : 26u;
+    const TUIFont &ListFont = (nListScale >= 2u) ? UIFontMedium : UIFontSmall;
+    unsigned nRowH = (nListScale >= 2u) ? ((nH >= 900) ? 48u : 42u) : 26u;
     unsigned nInnerPad = 10u;
     unsigned nInnerH = (nListH > nInnerPad * 2 + 4) ? (nListH - nInnerPad * 2 - 4) : nRowH;
     unsigned nVisible = nInnerH / nRowH;
@@ -953,18 +1016,20 @@ void CMenuManager::RenderGamesPage(
         if (bSelected)
         {
             unsigned nSelH = nRowH - 4;
+            UIDrawRoundShadow(Graphics, nListX + nInnerPad, nRowY, nItemW, nSelH, 7u);
             UIDrawRoundGradientV(
                 Graphics,
                 nListX + nInnerPad,
                 nRowY,
                 nItemW,
                 nSelH,
-                6u,
+                7u,
                 UI_COLOR_ACCENT,
-                COLOR2D(0, 114, 198));
+                COLOR2D(0, 110, 194));
+            UIDrawRoundTopHighlight(Graphics, nListX + nInnerPad, nRowY, nItemW, nSelH, 7u);
             if (nSelH > 12u)
-                UIDrawRoundRect(Graphics, nListX + nInnerPad + 4, nRowY + 6, 4, nSelH - 12u, 2u, UI_COLOR_TEXT);
-            UIDrawRoundOutline(Graphics, nListX + nInnerPad, nRowY, nItemW, nSelH, 6u, UI_COLOR_AMBER);
+                UIDrawRoundRect(Graphics, nListX + nInnerPad + 5, nRowY + 6, 4, nSelH - 12u, 2u, UI_COLOR_TEXT);
+            UIDrawRoundOutline(Graphics, nListX + nInnerPad, nRowY, nItemW, nSelH, 7u, UI_COLOR_AMBER);
         }
         else
         {
@@ -983,31 +1048,31 @@ void CMenuManager::RenderGamesPage(
             AppendText(NumBuf, sizeof(NumBuf), "0");
         AppendUnsigned(NumBuf, sizeof(NumBuf), i + 1);
 
-        unsigned nTextY = nRowY + ((nRowH - 4 > 16u * nListScale)
-            ? ((nRowH - 4 - 16u * nListScale) / 2u) : 2u);
-        unsigned nNumX = nListX + nInnerPad + (bSelected ? 16u : 12u);
-        UIDrawTextScaled(
+        unsigned nTextY = nRowY + ((nRowH - 4 > ListFont.nLineHeight)
+            ? ((nRowH - 4 - ListFont.nLineHeight) / 2u) : 2u);
+        unsigned nNumX = nListX + nInnerPad + (bSelected ? 18u : 12u);
+        UIDrawTextAA(
             Graphics,
             (int) nNumX,
             (int) nTextY,
             bSelected ? UI_COLOR_AMBER : UI_COLOR_ACCENT,
             NumBuf,
-            nListScale);
+            ListFont);
 
-        unsigned nTitleX = nNumX + 8u * nListScale * 2u + 14u;
+        unsigned nTitleX = nNumX + ((nListScale >= 2u) ? 44u : 30u);
         unsigned nTitleMaxW = (nListX + nInnerPad + nItemW > nTitleX + 10u)
             ? (nListX + nInnerPad + nItemW - nTitleX - 10u) : 64u;
 
         char FallbackBuf[64];
         const char *pTitle = CGameDB::GetDisplayTitle(pFile->Path, FallbackBuf, sizeof(FallbackBuf));
-        UIDrawTextFit(
+        UIDrawTextAAFit(
             Graphics,
-            nTitleX,
-            nTextY,
+            (int) nTitleX,
+            (int) nTextY,
             nTitleMaxW,
             bSelected ? UI_COLOR_TEXT : UI_COLOR_TEXT_DIM,
             pTitle,
-            nListScale);
+            ListFont);
     }
 
     // Barra de rolagem vertical proporcional
@@ -1032,8 +1097,10 @@ void CMenuManager::RenderGamesPage(
     const char *pSelTitle = (bHasMeta && Meta.pTitle != 0 && Meta.pTitle[0] != '\0')
         ? Meta.pTitle : CGameDB::GetDisplayTitle(pSelFile->Path, SelFallback, sizeof(SelFallback));
 
-    UIDrawRoundGradientV(Graphics, nCardX, nCardY, nCardW, nCardH, 8u, UI_COLOR_PANEL, UI_COLOR_PANEL_DARK);
-    UIDrawRoundOutline(Graphics, nCardX, nCardY, nCardW, nCardH, 8u, UI_COLOR_BORDER);
+    UIDrawRoundShadow(Graphics, nCardX, nCardY, nCardW, nCardH, 10u);
+    UIDrawRoundGradientV(Graphics, nCardX, nCardY, nCardW, nCardH, 10u, UI_COLOR_PANEL, UI_COLOR_PANEL_DARK);
+    UIDrawRoundTopHighlight(Graphics, nCardX, nCardY, nCardW, nCardH, 10u);
+    UIDrawRoundOutline(Graphics, nCardX, nCardY, nCardW, nCardH, 10u, UI_COLOR_BORDER);
 
     char YearBuf[16];
     YearBuf[0] = '\0';
@@ -1065,22 +1132,36 @@ void CMenuManager::RenderGamesPage(
         // Area de thumbnail (SD:/thumbnails/<jogo>.png) ou banner azul MAME
         unsigned nBannerH = (nCardH * 52u) / 100u;
         if (nBannerH > 340) nBannerH = 340;
+        UIDrawRoundShadow(
+            Graphics,
+            nCardX + nPad,
+            nCardY + nPad,
+            nCardW - nPad * 2,
+            nBannerH,
+            8u);
         UIDrawRoundGradientV(
             Graphics,
             nCardX + nPad,
             nCardY + nPad,
             nCardW - nPad * 2,
             nBannerH,
-            6u,
+            8u,
             COLOR2D(0, 108, 192),
             UI_COLOR_PANEL_DARK);
+        UIDrawRoundTopHighlight(
+            Graphics,
+            nCardX + nPad,
+            nCardY + nPad,
+            nCardW - nPad * 2,
+            nBannerH,
+            8u);
         UIDrawRoundOutline(
             Graphics,
             nCardX + nPad,
             nCardY + nPad,
             nCardW - nPad * 2,
             nBannerH,
-            6u,
+            8u,
             UI_COLOR_BORDER);
 
         if (m_nThumbFileIndex != nSelFile)
@@ -1110,51 +1191,47 @@ void CMenuManager::RenderGamesPage(
             if (m_GameSelection + 1 < 10)
                 AppendText(BigNum, sizeof(BigNum), "0");
             AppendUnsigned(BigNum, sizeof(BigNum), m_GameSelection + 1);
-            unsigned nBigScale = (nCardW >= 460) ? 3u : 2u;
-            UIDrawTextScaled(
+            UIDrawArcadeCabinetPlaceholder(
                 Graphics,
-                (int) (nCardX + nCardW / 2),
-                (int) (nCardY + nPad + (nBannerH - 16u * nBigScale) / 2u - 12),
-                UI_COLOR_AMBER,
+                nCardX + nPad + 2,
+                nCardY + nPad + 2,
+                nCardW - nPad * 2 - 4,
+                nBannerH - 4,
                 BigNum,
-                nBigScale,
-                C2DGraphics::AlignCenter);
-
-            UIDrawTextFit(
-                Graphics,
-                nCardX + nCardW / 2,
-                nCardY + nPad + (nBannerH - 16u) / 2u + 16u * nBigScale / 2u + 4,
-                nCardW - nPad * 2 - 24,
-                UI_COLOR_TEXT,
-                pMfg,
-                1,
-                C2DGraphics::AlignCenter);
+                pMfg);
         }
 
-        unsigned nInfoY = nCardY + nPad + nBannerH + 18u;
-        UIDrawTextFit(
+        unsigned nInfoY = nCardY + nPad + nBannerH + 16u;
+        const TUIFont &CardTitleFont = (UIMeasureText(UIFontLarge, pSelTitle) <= nCardW - nPad * 2)
+            ? UIFontLarge : UIFontMedium;
+        unsigned nTitleH = UIDrawTextAAWrap2Lines(
             Graphics,
-            nCardX + nPad,
-            nInfoY,
+            (int) (nCardX + nPad),
+            (int) nInfoY,
             nCardW - nPad * 2,
             UI_COLOR_TEXT,
             pSelTitle,
-            2);
-        nInfoY += 44u;
+            CardTitleFont);
+        nInfoY += nTitleH + 10u;
 
-        unsigned nBadgeH = 34u;
-        UIDrawPill(Graphics, nCardX + nPad, nInfoY, 96, nBadgeH, UI_COLOR_BG, UI_COLOR_AMBER, UI_COLOR_AMBER, YearBuf, 1);
-        UIDrawPill(Graphics, nCardX + nPad + 108, nInfoY, 128, nBadgeH, UI_COLOR_BG, UI_COLOR_ACCENT, UI_COLOR_ACCENT, PlayersBuf, 1);
-        nInfoY += 48u;
+        unsigned nBadgeH = 30u;
+        UIDrawPill(Graphics, nCardX + nPad, nInfoY, 84, nBadgeH, UI_COLOR_BG, UI_COLOR_AMBER, UI_COLOR_AMBER, YearBuf, 1);
+        UIDrawPill(Graphics, nCardX + nPad + 94, nInfoY, 122, nBadgeH, UI_COLOR_BG, UI_COLOR_ACCENT, UI_COLOR_ACCENT, PlayersBuf, 1);
+        nInfoY += nBadgeH + 14u;
 
-        UIDrawTextScaled(Graphics, (int) (nCardX + nPad), (int) nInfoY, UI_COLOR_TEXT_DIM, "MANUFACTURER", 1);
-        UIDrawTextFit(Graphics, nCardX + nPad, nInfoY + 18, nCardW - nPad * 2, UI_COLOR_TEXT, pMfg, 1);
-        nInfoY += 44u;
-
-        if (pCat[0] != '\0' && nInfoY + 42 < nCardY + nCardH - nPad)
+        if (nInfoY + 42u < nCardY + nCardH - nPad)
         {
-            UIDrawTextScaled(Graphics, (int) (nCardX + nPad), (int) nInfoY, UI_COLOR_TEXT_DIM, "CATEGORY", 1);
-            UIDrawTextFit(Graphics, nCardX + nPad, nInfoY + 18, nCardW - nPad * 2, UI_COLOR_AMBER, pCat, 1);
+            Graphics.DrawRect(nCardX + nPad, nInfoY - 4u, nCardW - nPad * 2, 1u, COLOR2D(0, 108, 186));
+            nInfoY += 6u;
+            UIDrawTextAA(Graphics, (int) (nCardX + nPad), (int) nInfoY, UI_COLOR_TEXT_DIM, "MANUFACTURER", UIFontSmall);
+            UIDrawTextAAFit(Graphics, (int) (nCardX + nPad), (int) (nInfoY + 20u), nCardW - nPad * 2, UI_COLOR_TEXT, pMfg, UIFontSmall);
+            nInfoY += 44u;
+        }
+
+        if (pCat[0] != '\0' && nInfoY + 38u < nCardY + nCardH - nPad)
+        {
+            UIDrawTextAA(Graphics, (int) (nCardX + nPad), (int) nInfoY, UI_COLOR_TEXT_DIM, "CATEGORY", UIFontSmall);
+            UIDrawTextAAFit(Graphics, (int) (nCardX + nPad), (int) (nInfoY + 20u), nCardW - nPad * 2, UI_COLOR_AMBER, pCat, UIFontSmall);
         }
     }
     else
@@ -1179,14 +1256,41 @@ void CMenuManager::RenderGamesPage(
     AppendUnsigned(CountBuf, sizeof(CountBuf), m_GameSelection + 1);
     AppendText(CountBuf, sizeof(CountBuf), " / ");
     AppendUnsigned(CountBuf, sizeof(CountBuf), nCount);
-    UIDrawTextScaled(
+    unsigned nCountW = UIMeasureText(UIFontSmall, CountBuf);
+    unsigned nFootLblY = nFooterY + ((nFooterH > UIFontSmall.nLineHeight) ? ((nFooterH - UIFontSmall.nLineHeight) / 2u) : 0u);
+    UIDrawTextAA(
         Graphics,
-        (int) (nX + nW - 14),
-        (int) (nFooterY + (nFooterH - 16u) / 2u + 1),
+        (int) (nX + nW - 16),
+        (int) nFootLblY,
         UI_COLOR_AMBER,
         CountBuf,
-        1,
+        UIFontSmall,
         C2DGraphics::AlignRight);
+
+    // Mini indicador de pagina no rodape
+    unsigned nTotalPages = (nVisible > 0u) ? ((nCount + nVisible - 1u) / nVisible) : 1u;
+    if (nTotalPages > 1u && nW >= 760)
+    {
+        char PageBuf[24];
+        PageBuf[0] = '\0';
+        AppendText(PageBuf, sizeof(PageBuf), "P");
+        AppendUnsigned(PageBuf, sizeof(PageBuf), nPage + 1u);
+        AppendText(PageBuf, sizeof(PageBuf), "/");
+        AppendUnsigned(PageBuf, sizeof(PageBuf), nTotalPages);
+        unsigned nPW = 64u;
+        unsigned nPH = bTall ? 26u : 20u;
+        UIDrawPill(
+            Graphics,
+            nX + nW - 16u - nCountW - 12u - nPW,
+            nFooterY + (nFooterH - nPH) / 2u,
+            nPW,
+            nPH,
+            UI_COLOR_PANEL,
+            UI_COLOR_BORDER,
+            UI_COLOR_TEXT_DIM,
+            PageBuf,
+            1);
+    }
 }
 
 void CMenuManager::RenderGameDetailsPage(
@@ -1352,8 +1456,10 @@ void CMenuManager::RenderSettingsPage(
     unsigned nFooterY = nY + nH - nFooterH;
     unsigned nBodyH = (nFooterY > nY + 10) ? (nFooterY - nY - 10) : 200;
 
-    UIDrawRoundGradientV(Graphics, nX, nY, nW, nBodyH, 8u, UI_COLOR_PANEL, UI_COLOR_PANEL_DARK);
-    UIDrawRoundOutline(Graphics, nX, nY, nW, nBodyH, 8u, UI_COLOR_BORDER);
+    UIDrawRoundShadow(Graphics, nX, nY, nW, nBodyH, 10u);
+    UIDrawRoundGradientV(Graphics, nX, nY, nW, nBodyH, 10u, UI_COLOR_PANEL, UI_COLOR_PANEL_DARK);
+    UIDrawRoundTopHighlight(Graphics, nX, nY, nW, nBodyH, 10u);
+    UIDrawRoundOutline(Graphics, nX, nY, nW, nBodyH, 10u, UI_COLOR_BORDER);
 
     const char *pOutName = (m_pAudio != 0)
         ? ((m_pAudio->GetOutput() == AudioOutputHDMI) ? "HDMI" : "3.5mm Jack")
@@ -1395,50 +1501,53 @@ void CMenuManager::RenderSettingsPage(
     unsigned nTotalH = 9u * nStep - nRowGap;
     unsigned nRowY = nY + ((nBodyH > nTotalH + 44u) ? ((nBodyH - 34u - nTotalH) / 2u) : 10u);
 
+    const TUIFont &SetFont = (nScale >= 2u) ? UIFontMedium : UIFontSmall;
     for (unsigned i = 0; i < 9; i++)
     {
         boolean bSelected = (i == m_SettingsSelection);
         if (bSelected)
         {
+            UIDrawRoundShadow(Graphics, nX + nPadX, nRowY, nW - nPadX * 2, nRowH, 7u);
             UIDrawRoundGradientV(
                 Graphics,
                 nX + nPadX,
                 nRowY,
                 nW - nPadX * 2,
                 nRowH,
-                6u,
+                7u,
                 UI_COLOR_ACCENT,
-                COLOR2D(0, 114, 198));
+                COLOR2D(0, 110, 194));
+            UIDrawRoundTopHighlight(Graphics, nX + nPadX, nRowY, nW - nPadX * 2, nRowH, 7u);
             if (nRowH > 12u)
-                UIDrawRoundRect(Graphics, nX + nPadX + 4, nRowY + 6, 4, nRowH - 12u, 2u, UI_COLOR_TEXT);
-            UIDrawRoundOutline(Graphics, nX + nPadX, nRowY, nW - nPadX * 2, nRowH, 6u, UI_COLOR_AMBER);
+                UIDrawRoundRect(Graphics, nX + nPadX + 5, nRowY + 6, 4, nRowH - 12u, 2u, UI_COLOR_TEXT);
+            UIDrawRoundOutline(Graphics, nX + nPadX, nRowY, nW - nPadX * 2, nRowH, 7u, UI_COLOR_AMBER);
         }
         else
         {
-            UIDrawRoundRect(Graphics, nX + nPadX, nRowY, nW - nPadX * 2, nRowH, 6u, UI_COLOR_PANEL_DARK);
-            UIDrawRoundOutline(Graphics, nX + nPadX, nRowY, nW - nPadX * 2, nRowH, 6u, UI_COLOR_BORDER);
+            UIDrawRoundRect(Graphics, nX + nPadX, nRowY, nW - nPadX * 2, nRowH, 7u, UI_COLOR_PANEL_DARK);
+            UIDrawRoundOutline(Graphics, nX + nPadX, nRowY, nW - nPadX * 2, nRowH, 7u, UI_COLOR_BORDER);
         }
 
-        unsigned nTextY = nRowY + (nRowH - 16u * nScale) / 2u;
-        UIDrawTextScaled(
+        unsigned nTextY = nRowY + ((nRowH > SetFont.nLineHeight) ? ((nRowH - SetFont.nLineHeight) / 2u) : 0u);
+        UIDrawTextAA(
             Graphics,
             (int) (nX + nPadX + 20),
             (int) nTextY,
             bSelected ? UI_COLOR_TEXT : UI_COLOR_TEXT_DIM,
             Labels[i],
-            nScale);
+            SetFont);
 
         T2DColor ValColor = UI_COLOR_AMBER;
         if (i == 1 && m_pAudio != 0 && m_pAudio->IsMuted())
             ValColor = UI_COLOR_WARN;
 
-        UIDrawTextScaled(
+        UIDrawTextAA(
             Graphics,
             (int) (nX + nW - nPadX - 20),
             (int) nTextY,
             ValColor,
             Values[i],
-            nScale,
+            SetFont,
             C2DGraphics::AlignRight);
 
         nRowY += nStep;
@@ -1459,22 +1568,25 @@ void CMenuManager::RenderSettingsPage(
         C2DGraphics::AlignCenter);
 
     // Footer
+    UIDrawRoundShadow(Graphics, nX, nFooterY, nW, nFooterH, 8u);
     UIDrawRoundRect(Graphics, nX, nFooterY, nW, nFooterH, 8u, UI_COLOR_PANEL_DARK);
+    UIDrawRoundTopHighlight(Graphics, nX, nFooterY, nW, nFooterH, 8u);
     UIDrawRoundOutline(Graphics, nX, nFooterY, nW, nFooterH, 8u, UI_COLOR_BORDER);
     {
         unsigned nBtnH = bTall ? 28u : 20u;
-        unsigned nBtnY = nFooterY + (nFooterH - nBtnH) / 2u + 1u;
-        unsigned nLblY = nFooterY + (nFooterH - 16u) / 2u + 1u;
-        unsigned nCurX = nX + 12u;
+        unsigned nBtnY = nFooterY + (nFooterH - nBtnH) / 2u;
+        unsigned nLblY = nFooterY + ((nFooterH > UIFontSmall.nLineHeight) ? ((nFooterH - UIFontSmall.nLineHeight) / 2u) : 0u);
+        unsigned nCurX = nX + 14u;
 
-        UIDrawPill(Graphics, nCurX, nBtnY, 28, nBtnH, UI_COLOR_ACCENT, UI_COLOR_AMBER, UI_COLOR_BG, "A", 1);
-        nCurX += 34;
-        UIDrawTextScaled(Graphics, (int) nCurX, (int) nLblY, UI_COLOR_TEXT, "CHANGE", 1);
-        nCurX += 86;
+        TPadGlyphStyle PadStyle = m_bPortConnected[0] ? m_PortStyle[0] : PadStyleXbox;
+        UIDrawPadGlyphPill(Graphics, nCurX, nBtnY, 28, nBtnH, UI_COLOR_ACCENT, UI_COLOR_AMBER, UI_COLOR_BG, PadStyle, 0u, 1);
+        nCurX += 36;
+        UIDrawTextAA(Graphics, (int) nCurX, (int) nLblY, UI_COLOR_TEXT, "CHANGE", UIFontSmall);
+        nCurX += UIMeasureText(UIFontSmall, "CHANGE") + 22u;
 
-        UIDrawPill(Graphics, nCurX, nBtnY, 28, nBtnH, UI_COLOR_PANEL, UI_COLOR_ACCENT, UI_COLOR_AMBER, "B", 1);
-        nCurX += 34;
-        UIDrawTextScaled(Graphics, (int) nCurX, (int) nLblY, UI_COLOR_TEXT, "BACK", 1);
+        UIDrawPadGlyphPill(Graphics, nCurX, nBtnY, 28, nBtnH, UI_COLOR_PANEL, UI_COLOR_ACCENT, UI_COLOR_AMBER, PadStyle, 1u, 1);
+        nCurX += 36;
+        UIDrawTextAA(Graphics, (int) nCurX, (int) nLblY, UI_COLOR_TEXT, "BACK", UIFontSmall);
     }
 }
 
@@ -1485,19 +1597,50 @@ void CMenuManager::RenderRemapOverlay(
     unsigned nW,
     unsigned nH)
 {
-    static const char *s_StepNames[ARCADE_PAD_MAP_COUNT] =
+    static const char *s_XboxSteps[ARCADE_PAD_MAP_COUNT] =
     {
-        "B (Kick / Button 2)",
         "A (Punch / Button 1)",
-        "Y (Heavy Kick / Button 4)",
+        "B (Kick / Button 2)",
         "X (Heavy Punch / Button 3)",
+        "Y (Heavy Kick / Button 4)",
+        "LB (Block / Heavy Punch)",
+        "RB (Run / Heavy Kick)",
+        "LT (Extra 1)",
+        "RT (Extra 2)",
+        "SELECT (Coin / Hold 2s Service)",
+        "START (Start / Hold 2s Menu)"
+    };
+    static const char *s_PSSteps[ARCADE_PAD_MAP_COUNT] =
+    {
+        "Cross (Punch / Button 1)",
+        "Circle (Kick / Button 2)",
+        "Square (Heavy Punch / Button 3)",
+        "Triangle (Heavy Kick / Button 4)",
         "L1 (Block / Heavy Punch)",
         "R1 (Run / Heavy Kick)",
         "L2 (Extra 1)",
         "R2 (Extra 2)",
-        "SELECT (Coin / Hold 2s Service)",
-        "START (Start / Hold 2s Menu)"
+        "SHARE (Coin / Hold 2s Service)",
+        "OPTIONS (Start / Hold 2s Menu)"
     };
+    static const char *s_NintendoSteps[ARCADE_PAD_MAP_COUNT] =
+    {
+        "B (Punch / Button 1)",
+        "A (Kick / Button 2)",
+        "Y (Heavy Punch / Button 3)",
+        "X (Heavy Kick / Button 4)",
+        "L (Block / Heavy Punch)",
+        "R (Run / Heavy Kick)",
+        "ZL (Extra 1)",
+        "ZR (Extra 2)",
+        "- (Coin / Hold 2s Service)",
+        "+ (Start / Hold 2s Menu)"
+    };
+    TPadGlyphStyle RemapStyle = (m_nRemapPort < INPUT_MAX_GAMEPADS && m_bPortConnected[m_nRemapPort])
+        ? m_PortStyle[m_nRemapPort] : PadStyleXbox;
+    const char * const *ppStepNames =
+        (RemapStyle == PadStylePlayStation) ? s_PSSteps :
+        (RemapStyle == PadStyleNintendo)    ? s_NintendoSteps : s_XboxSteps;
 
     unsigned nTitleScale = (nW >= 900) ? 2u : 1u;
     unsigned nCardW = (nW > 120) ? (nW - 120) : nW;
@@ -1506,8 +1649,10 @@ void CMenuManager::RenderRemapOverlay(
     unsigned nCardX = nX + (nW - nCardW) / 2;
     unsigned nCardY = nY + (nH - nCardH) / 2;
 
-    UIDrawRoundGradientV(Graphics, nCardX, nCardY, nCardW, nCardH, 10u, UI_COLOR_PANEL, UI_COLOR_PANEL_DARK);
-    UIDrawRoundOutline(Graphics, nCardX, nCardY, nCardW, nCardH, 10u, UI_COLOR_ACCENT);
+    UIDrawRoundShadow(Graphics, nCardX, nCardY, nCardW, nCardH, 12u);
+    UIDrawRoundGradientV(Graphics, nCardX, nCardY, nCardW, nCardH, 12u, UI_COLOR_PANEL, UI_COLOR_PANEL_DARK);
+    UIDrawRoundTopHighlight(Graphics, nCardX, nCardY, nCardW, nCardH, 12u);
+    UIDrawRoundOutline(Graphics, nCardX, nCardY, nCardW, nCardH, 12u, UI_COLOR_ACCENT);
 
     UIDrawTextScaled(
         Graphics,
@@ -1528,7 +1673,7 @@ void CMenuManager::RenderRemapOverlay(
         C2DGraphics::AlignCenter);
 
     const char *pStepName = (m_nRemapStep < ARCADE_PAD_MAP_COUNT)
-        ? s_StepNames[m_nRemapStep] : "";
+        ? ppStepNames[m_nRemapStep] : "";
     UIDrawTextFit(
         Graphics,
         nCardX + nCardW / 2,
