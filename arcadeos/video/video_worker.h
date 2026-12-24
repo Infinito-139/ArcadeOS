@@ -3,6 +3,7 @@
 
 #include <circle/bcmframebuffer.h>
 #include <circle/multicore.h>
+#include <circle/spinlock.h>
 #include <circle/timer.h>
 #include <circle/types.h>
 
@@ -56,6 +57,10 @@ public:
     unsigned GetLastBlitUs(void) const;
     boolean IsRunning(void) const;
 
+    // Guards shared COHERENT_SLOT_PROP_MAILBOX access between Core 0 and Core 1.
+    static void LockMailbox(void);
+    static void UnlockMailbox(void);
+
 protected:
     void Run(unsigned nCore) override;
 
@@ -76,6 +81,7 @@ private:
     volatile unsigned m_nLastBlitUs;
 
     TVideoJob m_Jobs[2];
+    static CSpinLock s_MailboxLock;
 };
 
 #endif // ARM_ALLOW_MULTI_CORE

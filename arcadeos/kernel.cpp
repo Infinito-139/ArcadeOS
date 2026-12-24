@@ -560,7 +560,13 @@ void CKernel::UpdateThermalPolicy(void)
     // If the user explicitly set socmaxtemp= in cmdline.txt, delegate to Circle.
     if (m_Options.GetSoCMaxTemp() != 60u)
     {
+#ifdef ARM_ALLOW_MULTI_CORE
+        CVideoWorker::LockMailbox();
+#endif
         m_CPUThrottle.Update();
+#ifdef ARM_ALLOW_MULTI_CORE
+        CVideoWorker::UnlockMailbox();
+#endif
         return;
     }
 
@@ -572,19 +578,37 @@ void CKernel::UpdateThermalPolicy(void)
         return;
     m_nLastThermalTicks = nNow;
 
+#ifdef ARM_ALLOW_MULTI_CORE
+    CVideoWorker::LockMailbox();
+#endif
     unsigned nTemp = m_CPUThrottle.GetTemperature();
+#ifdef ARM_ALLOW_MULTI_CORE
+    CVideoWorker::UnlockMailbox();
+#endif
     if (nTemp == 0)
         return;
 
     if (nTemp >= 75u && !m_bThermalThrottled)
     {
+#ifdef ARM_ALLOW_MULTI_CORE
+        CVideoWorker::LockMailbox();
+#endif
         m_CPUThrottle.SetSpeed(CPUSpeedLow, FALSE);
+#ifdef ARM_ALLOW_MULTI_CORE
+        CVideoWorker::UnlockMailbox();
+#endif
         m_bThermalThrottled = TRUE;
         m_Logger.Write(FromKernel, LogWarning, "Thermal limit: %uC -> lowering clock", nTemp);
     }
     else if (nTemp <= 72u && m_bThermalThrottled)
     {
+#ifdef ARM_ALLOW_MULTI_CORE
+        CVideoWorker::LockMailbox();
+#endif
         m_CPUThrottle.SetSpeed(CPUSpeedMaximum, FALSE);
+#ifdef ARM_ALLOW_MULTI_CORE
+        CVideoWorker::UnlockMailbox();
+#endif
         m_bThermalThrottled = FALSE;
         m_Logger.Write(FromKernel, LogNotice, "Thermal ok: %uC -> restoring max clock", nTemp);
     }
@@ -723,7 +747,7 @@ void CKernel::RetroTickCallback(void *pContext)
         return;
 
     static unsigned s_nPollDiv = 0;
-    if ((++s_nPollDiv % 15u) == 0)
+    if ((++s_nPollDiv % 60u) == 0)
         pThis->PollUSBDevices();
 
     TInputEvent Event;

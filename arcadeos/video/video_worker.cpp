@@ -11,6 +11,18 @@ static u16 s_WorkerHRow0[BLIT_MAX_DST_W] __attribute__((aligned(4)));
 static u16 s_WorkerHRow1[BLIT_MAX_DST_W] __attribute__((aligned(4)));
 static TBlitCache s_WorkerBlitCache;
 
+CSpinLock CVideoWorker::s_MailboxLock (TASK_LEVEL);
+
+void CVideoWorker::LockMailbox(void)
+{
+    s_MailboxLock.Acquire();
+}
+
+void CVideoWorker::UnlockMailbox(void)
+{
+    s_MailboxLock.Release();
+}
+
 CVideoWorker::CVideoWorker(CMemorySystem *pMemorySystem, CTimer *pTimer)
 :
     CMultiCoreSupport(pMemorySystem),
@@ -198,7 +210,9 @@ void CVideoWorker::Run(unsigned nCore)
                 DrawExitBar(pPageBase, Job.nDstPitch, Job.nDstW, Job.nStartHoldMs);
             }
 
+            LockMailbox();
             Job.pFB->SetVirtualOffset(0, Job.bFBPage ? Job.nDstH : 0u);
+            UnlockMailbox();
         }
 
         if (m_pTimer != 0)

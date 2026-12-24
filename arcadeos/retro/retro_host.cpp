@@ -67,6 +67,10 @@ CRetroHost::CRetroHost(
     m_nLastWidth(0),
     m_nLastHeight(0),
     m_nLastBlitUs(0),
+    m_nAvgCoreUs(0),
+    m_nAvgBlitUs(0),
+    m_nPeakCoreUs(0),
+    m_nPeakBlitUs(0),
     m_nCurrentFps(0),
     m_nAudioFramesTotal(0)
 {
@@ -348,7 +352,7 @@ unsigned CRetroHost::RunOverlayMenu(
     const char *pTitle = (nMenuType == 1u) ? "GAME PAUSED" : "SERVICE MENU";
     const char * const *ppItems = (nMenuType == 1u) ? s_PauseItems : s_ServiceItems;
 
-    char StatusBuf[48];
+    char StatusBuf[64];
     const char *pStatusLine = 0;
     boolean bStatusHighlight = FALSE;
     if (nMenuType == 1u)
@@ -356,14 +360,29 @@ unsigned CRetroHost::RunOverlayMenu(
         CCPUThrottle *pCPU = CCPUThrottle::Get();
         if (pCPU != 0)
         {
+#ifdef ARM_ALLOW_MULTI_CORE
+            CVideoWorker::LockMailbox();
+#endif
             unsigned nTemp = pCPU->GetTemperature();
             unsigned nMHz = pCPU->GetClockRate() / 1000000u;
+            unsigned nMaxMHz = pCPU->GetMaxClockRate() / 1000000u;
+#ifdef ARM_ALLOW_MULTI_CORE
+            CVideoWorker::UnlockMailbox();
+#endif
             CString Str;
-            Str.Format("%uC   %u MHz", nTemp, nMHz);
+            Str.Format(
+                "%uC %uMHz %uFPS C:%u/%u B:%u/%u",
+                nTemp,
+                nMHz,
+                m_nCurrentFps,
+                (m_nAvgCoreUs + 500u) / 1000u,
+                (m_nPeakCoreUs + 500u) / 1000u,
+                (m_nAvgBlitUs + 500u) / 1000u,
+                (m_nPeakBlitUs + 500u) / 1000u);
             strncpy(StatusBuf, (const char *) Str, sizeof(StatusBuf) - 1);
             StatusBuf[sizeof(StatusBuf) - 1] = '\0';
             pStatusLine = StatusBuf;
-            bStatusHighlight = (nTemp >= 75u) || (nMHz > 0u && nMHz < 1100u);
+            bStatusHighlight = (nTemp >= 75u) || (nMaxMHz > 100u && nMHz + 50u < nMaxMHz);
         }
     }
 
@@ -1280,6 +1299,10 @@ boolean CRetroHost::RunCore(
     m_bNeedClearBothPages = TRUE;
     m_nLastWidth = 0;
     m_nLastHeight = 0;
+    m_nAvgCoreUs = 0;
+    m_nAvgBlitUs = 0;
+    m_nPeakCoreUs = 0;
+    m_nPeakBlitUs = 0;
     m_nCurrentFps = 0;
     m_nAudioFramesTotal = 0;
     m_PixelFormat = RETRO_PIXEL_FORMAT_RGB565;
@@ -1354,6 +1377,8 @@ boolean CRetroHost::RunCore(
     unsigned nSumCoreUs = 0;
     unsigned nSumBlitUs = 0;
     unsigned nSumWaitUs = 0;
+    unsigned nWinPeakCoreUs = 0;
+    unsigned nWinPeakBlitUs = 0;
     unsigned nAvgCoreUs = 0;
     unsigned nAvgBlitUs = 0;
     unsigned nAvgWaitUs = 0;
@@ -1433,6 +1458,8 @@ boolean CRetroHost::RunCore(
         nSumCoreUs += nCoreNow;
         nSumBlitUs += nBlitNow;
         nSumWaitUs += nWaitNow;
+        if (nCoreNow > nWinPeakCoreUs) nWinPeakCoreUs = nCoreNow;
+        if (nBlitNow > nWinPeakBlitUs) nWinPeakBlitUs = nBlitNow;
         nTotalFrames++;
         nFpsWindowFrames++;
 
@@ -1446,10 +1473,16 @@ boolean CRetroHost::RunCore(
                 nAvgCoreUs = nSumCoreUs / nFpsWindowFrames;
                 nAvgBlitUs = nSumBlitUs / nFpsWindowFrames;
                 nAvgWaitUs = nSumWaitUs / nFpsWindowFrames;
+                m_nAvgCoreUs = nAvgCoreUs;
+                m_nAvgBlitUs = nAvgBlitUs;
+                m_nPeakCoreUs = nWinPeakCoreUs;
+                m_nPeakBlitUs = nWinPeakBlitUs;
             }
             nSumCoreUs = 0;
             nSumBlitUs = 0;
             nSumWaitUs = 0;
+            nWinPeakCoreUs = 0;
+            nWinPeakBlitUs = 0;
             nFpsWindowFrames = 0;
             nFpsWindowStart = nNow;
         }

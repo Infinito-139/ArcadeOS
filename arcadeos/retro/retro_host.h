@@ -148,6 +148,10 @@ private:
     unsigned m_nLastWidth;
     unsigned m_nLastHeight;
     unsigned m_nLastBlitUs;
+    unsigned m_nAvgCoreUs;
+    unsigned m_nAvgBlitUs;
+    unsigned m_nPeakCoreUs;
+    unsigned m_nPeakBlitUs;
     unsigned m_nCurrentFps;
     unsigned m_nAudioFramesTotal;
 
