@@ -55,7 +55,8 @@ CRetroHost::CRetroHost(
     m_nInjectFramesLeft(0),
     m_nLastRawButton(0),
     m_bFrameSubmitted(FALSE),
-    m_bFBPage(FALSE),
+    m_nFBPage(0),
+    m_nVPageCount(2),
     m_bSwapRB(FALSE),
     m_VideoFilter(VideoFilterSharpBilinear),
     m_bFight6(FALSE),
@@ -115,6 +116,11 @@ void CRetroHost::ClearInputState(void)
 void CRetroHost::RequestExit(void)
 {
     m_bExitRequested = TRUE;
+}
+
+void CRetroHost::SetGraphics(C2DGraphics *pGraphics)
+{
+    m_pGraphics = pGraphics;
 }
 
 boolean CRetroHost::IsStartPressed(void) const
@@ -339,9 +345,17 @@ unsigned CRetroHost::RunOverlayMenu(
     if (pFBBase == 0 || nDstW == 0 || nDstH == 0 || nPitch == 0)
         return 0xFFu;
 
-    // m_bFBPage points to the next back buffer, so !m_bFBPage is currently visible.
-    boolean bVisiblePage = !m_bFBPage;
-    u8 *pPageBase = pFBBase + (bVisiblePage ? (nDstH * nPitch) : 0u);
+    // Always draw the overlay onto the page currently scanned out by HDMI.
+    unsigned nVisPage = (m_nFBPage + m_nVPageCount - 1u) % m_nVPageCount;
+#ifdef ARM_ALLOW_MULTI_CORE
+    if (m_pVideoWorker != 0 && m_pVideoWorker->IsRunning())
+    {
+        unsigned nWP = m_pVideoWorker->GetVisiblePage();
+        if (nWP < m_nVPageCount)
+            nVisPage = nWP;
+    }
+#endif
+    u8 *pPageBase = pFBBase + nVisPage * nDstH * nPitch;
 
     boolean bPrevMuted = (m_pAudio != 0) ? m_pAudio->IsMuted() : FALSE;
     if (m_pAudio != 0)
@@ -513,10 +527,11 @@ const char *CRetroHost::GetVideoFilterName(void) const
 {
     switch (m_VideoFilter)
     {
-    case VideoFilterNearest:       return "Original";
+    case VideoFilterNearest:       return "Raw";
     case VideoFilterBilinear:      return "Smooth";
     case VideoFilterSharpBilinear: return "Sharp";
-    default:                       return "Original";
+    case VideoFilterCRT:           return "CRT";
+    default:                       return "Raw";
     }
 }
 
@@ -1070,7 +1085,8 @@ void CRetroHost::ConvertAndBlitFrame(
         Job.nDstW = nDstW;
         Job.nDstH = nDstH;
         Job.nDstPitch = nPitch;
-        Job.bFBPage = m_bFBPage;
+        Job.nFBPage = m_nFBPage;
+        Job.nVPageCount = m_nVPageCount;
         Job.bClearBothPages = m_bNeedClearBothPages;
         Job.bClearTopStrip = bClearTop;
         Job.nSrcW = nCopyW;
@@ -1082,7 +1098,7 @@ void CRetroHost::ConvertAndBlitFrame(
 
         m_bNeedClearBothPages = FALSE;
         m_bExitBarWasDrawn = bDrawExit;
-        m_bFBPage = !m_bFBPage;
+        m_nFBPage = (m_nFBPage + 1u) % m_nVPageCount;
 
         m_pVideoWorker->SubmitFrame(Job);
         m_nLastBlitUs = m_pVideoWorker->GetLastBlitUs();
@@ -1093,14 +1109,14 @@ void CRetroHost::ConvertAndBlitFrame(
     // Single-core fallback path.
     if (m_bNeedClearBothPages)
     {
-        memset(pFBBase, 0, nPitch * nDstH * 2u);
+        memset(pFBBase, 0, nPitch * nDstH * m_nVPageCount);
         m_bNeedClearBothPages = FALSE;
     }
 
     // Force authentic 4:3 arcade CRT aspect ratio.
     BlitCachePrepare(&s_BlitCache, nWidth, nHeight, nDstW, nDstH, 4, 3, (unsigned) m_VideoFilter);
 
-    u8 *pPageBase = pFBBase + (m_bFBPage ? (nDstH * nPitch) : 0u);
+    u8 *pPageBase = pFBBase + m_nFBPage * nDstH * nPitch;
     unsigned nBlitStart = (m_pTimer != 0) ? m_pTimer->GetClockTicks() : 0;
 
     if (m_PixelFormat == RETRO_PIXEL_FORMAT_RGB565)
@@ -1182,8 +1198,9 @@ void CRetroHost::ConvertAndBlitFrame(
         m_bExitBarWasDrawn = FALSE;
     }
 
-    pFB->SetVirtualOffset(0, m_bFBPage ? nDstH : 0u);
-    m_bFBPage = !m_bFBPage;
+    pFB->SetVirtualOffset(0, m_nFBPage * nDstH);
+    pFB->WaitForVerticalSync();
+    m_nFBPage = (m_nFBPage + 1u) % m_nVPageCount;
 }
 
 void CRetroHost::DrawExitBarDirect(u8 *pPageBase, unsigned nPitchBytes, unsigned nDstW)
@@ -1294,7 +1311,20 @@ boolean CRetroHost::RunCore(
     s_pInstance = this;
     m_bExitRequested = FALSE;
     m_bFrameSubmitted = FALSE;
-    m_bFBPage = FALSE;
+    m_nFBPage = 0;
+    m_nVPageCount = 2;
+    {
+        CBcmFrameBuffer *pInitFB = (CBcmFrameBuffer *) m_pGraphics->GetDisplay();
+        if (pInitFB != 0 && pInitFB->GetHeight() > 0u)
+        {
+            unsigned nPageBytes = pInitFB->GetPitch() * pInitFB->GetHeight();
+            unsigned nPagesH = pInitFB->GetVirtHeight() / pInitFB->GetHeight();
+            unsigned nPagesB = (nPageBytes > 0u) ? (pInitFB->GetSize() / nPageBytes) : 1u;
+            unsigned nPages = (nPagesH < nPagesB) ? nPagesH : nPagesB;
+            if (nPages >= 1u && nPages <= 3u)
+                m_nVPageCount = nPages;
+        }
+    }
     m_bExitBarWasDrawn = FALSE;
     m_bNeedClearBothPages = TRUE;
     m_nLastWidth = 0;
@@ -1492,6 +1522,19 @@ boolean CRetroHost::RunCore(
     if (m_pVideoWorker != 0)
         m_pVideoWorker->Flush();
 #endif
+    {
+        CBcmFrameBuffer *pExitFB = (CBcmFrameBuffer *) m_pGraphics->GetDisplay();
+        if (pExitFB != 0)
+        {
+#ifdef ARM_ALLOW_MULTI_CORE
+            CVideoWorker::LockMailbox();
+#endif
+            pExitFB->SetVirtualOffset(0, 0);
+#ifdef ARM_ALLOW_MULTI_CORE
+            CVideoWorker::UnlockMailbox();
+#endif
+        }
+    }
     pCore->unload_game();
     pCore->deinit();
 

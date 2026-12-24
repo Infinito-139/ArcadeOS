@@ -53,6 +53,8 @@ public:
 
     void RequestExit(void);
 
+    void SetGraphics(C2DGraphics *pGraphics);
+
     void SetSwapRB(boolean bSwapRB);
     boolean GetSwapRB(void) const;
 
@@ -135,7 +137,8 @@ private:
     unsigned m_nInjectFramesLeft;
     unsigned m_nLastRawButton;
     boolean m_bFrameSubmitted;
-    boolean m_bFBPage;
+    unsigned m_nFBPage;
+    unsigned m_nVPageCount;
     boolean m_bSwapRB;
     TVideoFilter m_VideoFilter;
     boolean m_bFight6;

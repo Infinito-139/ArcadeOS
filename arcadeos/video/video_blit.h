@@ -15,6 +15,7 @@ enum TVideoFilter
     VideoFilterNearest = 0,
     VideoFilterBilinear,
     VideoFilterSharpBilinear,
+    VideoFilterCRT,
     VideoFilterCount
 };
 
@@ -117,6 +118,10 @@ static inline void BlitCachePrepare(
         nScaledW = (nDstH * nAspectNum) / nAspectDen;
     }
     if (nScaledW > BLIT_MAX_DST_W) nScaledW = BLIT_MAX_DST_W;
+    // Keep horizontal width and offset aligned so pDstRow and nRowBytes are
+    // always 4/8-byte aligned (prevents memcpy falling back to byte-by-byte
+    // ldrb/strb writes to VRAM on resolutions like 1330x768 where offset=153).
+    if (nScaledW >= 4u) nScaledW &= ~1u;
     if (nScaledW == 0) nScaledW = 1;
     if (nScaledH == 0) nScaledH = 1;
 
@@ -129,8 +134,8 @@ static inline void BlitCachePrepare(
     pCache->nFilter = nFilter;
     pCache->nScaledW = nScaledW;
     pCache->nScaledH = nScaledH;
-    pCache->nOffsetX = (nDstW - nScaledW) / 2;
-    pCache->nOffsetY = (nDstH - nScaledH) / 2;
+    pCache->nOffsetX = ((nDstW - nScaledW) / 2u) & ~3u;
+    pCache->nOffsetY = (nDstH - nScaledH) / 2u;
 
     if (nFilter == VideoFilterNearest)
     {
@@ -148,10 +153,10 @@ static inline void BlitCachePrepare(
     }
     else
     {
-        // Sample pixel centers for accurate Bilinear / Sharp Bilinear mapping.
+        // Sample pixel centers for accurate Bilinear / Sharp Bilinear / CRT mapping.
         u32 nStep = (nSrcW << 16) / nScaledW;
         u32 nAcc = (nStep > 0x10000u) ? ((nStep - 0x10000u) >> 1) : 0u;
-        boolean bSharp = (nFilter == VideoFilterSharpBilinear);
+        boolean bSharp = (nFilter == VideoFilterSharpBilinear || nFilter == VideoFilterCRT);
 
         for (unsigned x = 0; x < nScaledW; x++)
         {
@@ -184,15 +189,52 @@ static inline void FilterHorizontalRow(
 
     if (!bSwapRB)
     {
-        for (unsigned x = 0; x < nScaledW; x++)
+        unsigned x = 0;
+#if defined(__ARM_NEON)
+        u16 aBuf[8] __attribute__((aligned(16)));
+        u16 bBuf[8] __attribute__((aligned(16)));
+        const uint16x8_t vGMask = vdupq_n_u16(0x003Fu);
+        const uint16x8_t vBMask = vdupq_n_u16(0x001Fu);
+        const uint16x8_t v32    = vdupq_n_u16(32u);
+
+        for (; x + 8u <= nScaledW; x += 8u)
         {
-            u8 w = pFX[x];
-            if (w == 0u)
-                pOut[x] = pSrcRow[pX0[x]];
-            else if (w == 32u)
-                pOut[x] = pSrcRow[pX1[x]];
-            else
-                pOut[x] = LerpRGB565(pSrcRow[pX0[x]], pSrcRow[pX1[x]], w);
+            aBuf[0] = pSrcRow[pX0[x + 0]]; bBuf[0] = pSrcRow[pX1[x + 0]];
+            aBuf[1] = pSrcRow[pX0[x + 1]]; bBuf[1] = pSrcRow[pX1[x + 1]];
+            aBuf[2] = pSrcRow[pX0[x + 2]]; bBuf[2] = pSrcRow[pX1[x + 2]];
+            aBuf[3] = pSrcRow[pX0[x + 3]]; bBuf[3] = pSrcRow[pX1[x + 3]];
+            aBuf[4] = pSrcRow[pX0[x + 4]]; bBuf[4] = pSrcRow[pX1[x + 4]];
+            aBuf[5] = pSrcRow[pX0[x + 5]]; bBuf[5] = pSrcRow[pX1[x + 5]];
+            aBuf[6] = pSrcRow[pX0[x + 6]]; bBuf[6] = pSrcRow[pX1[x + 6]];
+            aBuf[7] = pSrcRow[pX0[x + 7]]; bBuf[7] = pSrcRow[pX1[x + 7]];
+
+            uint16x8_t a    = vld1q_u16(aBuf);
+            uint16x8_t b    = vld1q_u16(bBuf);
+            uint16x8_t w    = vmovl_u8(vld1_u8(pFX + x));
+            uint16x8_t wInv = vsubq_u16(v32, w);
+
+            uint16x8_t ar = vshrq_n_u16(a, 11);
+            uint16x8_t ag = vandq_u16(vshrq_n_u16(a, 5), vGMask);
+            uint16x8_t ab = vandq_u16(a, vBMask);
+
+            uint16x8_t br = vshrq_n_u16(b, 11);
+            uint16x8_t bg = vandq_u16(vshrq_n_u16(b, 5), vGMask);
+            uint16x8_t bb = vandq_u16(b, vBMask);
+
+            uint16x8_t rr = vshrq_n_u16(vmlaq_u16(vmulq_u16(ar, wInv), br, w), 5);
+            uint16x8_t rg = vshrq_n_u16(vmlaq_u16(vmulq_u16(ag, wInv), bg, w), 5);
+            uint16x8_t rb = vshrq_n_u16(vmlaq_u16(vmulq_u16(ab, wInv), bb, w), 5);
+
+            uint16x8_t out = vorrq_u16(vorrq_u16(vshlq_n_u16(rr, 11), vshlq_n_u16(rg, 5)), rb);
+            vst1q_u16(pOut + x, out);
+        }
+#endif
+        for (; x < nScaledW; x++)
+        {
+            u32 w = pFX[x];
+            u32 ea = ExpandRGB565(pSrcRow[pX0[x]]);
+            u32 eb = ExpandRGB565(pSrcRow[pX1[x]]);
+            pOut[x] = PackRGB565((ea * (32u - w) + eb * w) >> 5);
         }
     }
     else
@@ -249,8 +291,68 @@ static inline void BlendRowRGB565(
         pOut[x] = LerpRGB565(pRow0[x], pRow1[x], wY);
 }
 
-// Fast RGB565 blit supporting Nearest, Bilinear, and Sharp Bilinear with
-// cached horizontal rows and burst memcpy() into VideoCore VRAM.
+// crt-pi inspired scanline + subtle alternating aperture-grille mask in NEON.
+// Keeps colors vivid on modern TVs while preserving authentic arcade scanlines.
+static inline void ApplyCRTScanlineRGB565(
+    u16 *pOut,
+    const u16 *pRow,
+    unsigned nCount,
+    unsigned nScanW)
+{
+    unsigned nAltW = (nScanW * 29u) >> 5;
+    if (nAltW == 0u) nAltW = 1u;
+
+    unsigned x = 0;
+#if defined(__ARM_NEON)
+    const uint16x8_t vGMask = vdupq_n_u16(0x003Fu);
+    const uint16x8_t vBMask = vdupq_n_u16(0x001Fu);
+    const uint16_t aR[8] __attribute__((aligned(16))) =
+        { (uint16_t) nScanW, (uint16_t) nAltW, (uint16_t) nScanW, (uint16_t) nAltW,
+          (uint16_t) nScanW, (uint16_t) nAltW, (uint16_t) nScanW, (uint16_t) nAltW };
+    const uint16_t aG[8] __attribute__((aligned(16))) =
+        { (uint16_t) nAltW, (uint16_t) nScanW, (uint16_t) nAltW, (uint16_t) nScanW,
+          (uint16_t) nAltW, (uint16_t) nScanW, (uint16_t) nAltW, (uint16_t) nScanW };
+    const uint16x8_t vMR = vld1q_u16(aR);
+    const uint16x8_t vMG = vld1q_u16(aG);
+
+    for (; x + 8u <= nCount; x += 8u)
+    {
+        uint16x8_t c = vld1q_u16(pRow + x);
+        uint16x8_t r = vshrq_n_u16(c, 11);
+        uint16x8_t g = vandq_u16(vshrq_n_u16(c, 5), vGMask);
+        uint16x8_t b = vandq_u16(c, vBMask);
+
+        r = vshrq_n_u16(vmulq_u16(r, vMR), 5);
+        g = vshrq_n_u16(vmulq_u16(g, vMG), 5);
+        b = vshrq_n_u16(vmulq_u16(b, vMR), 5);
+
+        vst1q_u16(pOut + x, vorrq_u16(vorrq_u16(vshlq_n_u16(r, 11), vshlq_n_u16(g, 5)), b));
+    }
+#endif
+    for (; x < nCount; x++)
+    {
+        u16 c = pRow[x];
+        u32 r = (c >> 11) & 0x1Fu;
+        u32 g = (c >> 5) & 0x3Fu;
+        u32 b = c & 0x1Fu;
+        if ((x & 1u) == 0u)
+        {
+            r = (r * nScanW) >> 5;
+            g = (g * nAltW) >> 5;
+            b = (b * nScanW) >> 5;
+        }
+        else
+        {
+            r = (r * nAltW) >> 5;
+            g = (g * nScanW) >> 5;
+            b = (b * nAltW) >> 5;
+        }
+        pOut[x] = (u16) ((r << 11) | (g << 5) | b);
+    }
+}
+
+// Fast RGB565 blit supporting Nearest (Raw), Bilinear (Smooth), Sharp Bilinear
+// (Sharp), and crt-pi inspired CRT scanlines + mask with cached horizontal rows.
 static inline void BlitRGB565Fast(
     u8 *pDstBase,
     unsigned nDstPitchBytes,
@@ -316,9 +418,12 @@ static inline void BlitRGB565Fast(
         return;
     }
 
-    // Bilinear / Sharp Bilinear with cached horizontal rows (each source row
-    // is horizontally filtered only ONCE even when scaled 3x-4x vertically!).
-    boolean bSharp = (pCache->nFilter == VideoFilterSharpBilinear);
+    // Bilinear / Sharp Bilinear / CRT with cached horizontal rows (each source
+    // row is horizontally filtered only ONCE even when scaled 3x-4x vertically!).
+    static const u8 s_CRTScanW[17] =
+        { 32, 32, 31, 31, 30, 29, 28, 26, 25, 23, 22, 20, 19, 18, 17, 17, 16 };
+    boolean bCRT = (pCache->nFilter == VideoFilterCRT);
+    boolean bSharp = (pCache->nFilter == VideoFilterSharpBilinear || bCRT);
     u32 nYStep = (nSrcH << 16) / nScaledH;
     u32 nYAcc = (nYStep > 0x10000u) ? ((nYStep - 0x10000u) >> 1) : 0u;
     unsigned nCachedY0 = 0xFFFFFFFFu;
@@ -370,7 +475,20 @@ static inline void BlitRGB565Fast(
             }
         }
 
-        if (wY == 0u || y0 == y1)
+        if (bCRT)
+        {
+            unsigned nDist = (nFracY <= 16u) ? nFracY : (32u - nFracY);
+            unsigned nScanW = s_CRTScanW[nDist];
+            const u16 *pBaseRow = (wY == 0u || y0 == y1) ? pActive0 : pActive1;
+            if (wY != 0u && wY != 32u && y0 != y1)
+            {
+                BlendRowRGB565(pRowBuf, pActive0, pActive1, nScaledW, wY);
+                pBaseRow = pRowBuf;
+            }
+            ApplyCRTScanlineRGB565(pRowBuf, pBaseRow, nScaledW, nScanW);
+            memcpy(pDstRow, pRowBuf, nRowBytes);
+        }
+        else if (wY == 0u || y0 == y1)
         {
             memcpy(pDstRow, pActive0, nRowBytes);
         }

@@ -13,6 +13,7 @@
 
 #define VIDEO_STAGE_MAX_W 640u
 #define VIDEO_STAGE_MAX_H 480u
+#define VIDEO_STAGE_COUNT 3u
 
 struct TVideoJob
 {
@@ -21,7 +22,8 @@ struct TVideoJob
     unsigned nDstW;
     unsigned nDstH;
     unsigned nDstPitch;
-    boolean bFBPage;
+    unsigned nFBPage;
+    unsigned nVPageCount;
     boolean bClearBothPages;
     boolean bClearTopStrip;
 
@@ -33,9 +35,8 @@ struct TVideoJob
     unsigned nStartHoldMs;
 };
 
-// Dedicated Core 1 worker that executes 4:3 scaling, Nearest / Bilinear /
-// Sharp Bilinear filtering, exit-bar drawing, and VRAM page flip in parallel
-// while Core 0 runs mame2003-plus emulation.
+// Dedicated Core 1 worker that executes 4:3 scaling, Raw / Sharp / Smooth / CRT
+// filtering, and VSync triple-buffered page flipping in parallel with Core 0.
 class CVideoWorker : public CMultiCoreSupport
 {
 public:
@@ -55,6 +56,7 @@ public:
     void Flush(void);
 
     unsigned GetLastBlitUs(void) const;
+    unsigned GetVisiblePage(void) const;
     boolean IsRunning(void) const;
 
     // Guards shared COHERENT_SLOT_PROP_MAILBOX access between Core 0 and Core 1.
@@ -79,8 +81,9 @@ private:
     volatile unsigned m_nSubmitSeq;
     volatile unsigned m_nDoneSeq;
     volatile unsigned m_nLastBlitUs;
+    volatile unsigned m_nVisiblePage;
 
-    TVideoJob m_Jobs[2];
+    TVideoJob m_Jobs[VIDEO_STAGE_COUNT];
     static CSpinLock s_MailboxLock;
 };
 

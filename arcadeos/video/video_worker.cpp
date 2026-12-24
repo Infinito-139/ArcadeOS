@@ -5,10 +5,10 @@
 #include <circle/synchronize.h>
 #include <circle/util.h>
 
-static u16 s_StageBuf[2][VIDEO_STAGE_MAX_W * VIDEO_STAGE_MAX_H] __attribute__((aligned(64)));
-static u16 s_WorkerRowBuf[BLIT_MAX_DST_W] __attribute__((aligned(4)));
-static u16 s_WorkerHRow0[BLIT_MAX_DST_W] __attribute__((aligned(4)));
-static u16 s_WorkerHRow1[BLIT_MAX_DST_W] __attribute__((aligned(4)));
+static u16 s_StageBuf[VIDEO_STAGE_COUNT][VIDEO_STAGE_MAX_W * VIDEO_STAGE_MAX_H] __attribute__((aligned(64)));
+static u16 s_WorkerRowBuf[BLIT_MAX_DST_W] __attribute__((aligned(16)));
+static u16 s_WorkerHRow0[BLIT_MAX_DST_W] __attribute__((aligned(16)));
+static u16 s_WorkerHRow1[BLIT_MAX_DST_W] __attribute__((aligned(16)));
 static TBlitCache s_WorkerBlitCache;
 
 CSpinLock CVideoWorker::s_MailboxLock (TASK_LEVEL);
@@ -31,7 +31,8 @@ CVideoWorker::CVideoWorker(CMemorySystem *pMemorySystem, CTimer *pTimer)
     m_bCore1Ready(FALSE),
     m_nSubmitSeq(0),
     m_nDoneSeq(0),
-    m_nLastBlitUs(0)
+    m_nLastBlitUs(0),
+    m_nVisiblePage(0)
 {
     memset(m_Jobs, 0, sizeof(m_Jobs));
     memset(&s_WorkerBlitCache, 0, sizeof(s_WorkerBlitCache));
@@ -69,19 +70,19 @@ boolean CVideoWorker::IsRunning(void) const
 
 u16 *CVideoWorker::BeginFrameBuffer(void)
 {
-    // Wait only if both ping-pong buffers are still queued on Core 1.
-    while ((unsigned) (m_nSubmitSeq - m_nDoneSeq) >= 2u)
+    // Wait only if all 3 triple-buffer staging slots are still queued on Core 1.
+    while ((unsigned) (m_nSubmitSeq - m_nDoneSeq) >= VIDEO_STAGE_COUNT)
     {
         WaitForEvent();
     }
 
-    unsigned nSlot = m_nSubmitSeq & 1u;
+    unsigned nSlot = m_nSubmitSeq % VIDEO_STAGE_COUNT;
     return s_StageBuf[nSlot];
 }
 
 void CVideoWorker::SubmitFrame(const TVideoJob &Job)
 {
-    unsigned nSlot = m_nSubmitSeq & 1u;
+    unsigned nSlot = m_nSubmitSeq % VIDEO_STAGE_COUNT;
     m_Jobs[nSlot] = Job;
 
     DataMemBarrier();
@@ -104,6 +105,11 @@ void CVideoWorker::Flush(void)
 unsigned CVideoWorker::GetLastBlitUs(void) const
 {
     return m_nLastBlitUs;
+}
+
+unsigned CVideoWorker::GetVisiblePage(void) const
+{
+    return m_nVisiblePage;
 }
 
 void CVideoWorker::DrawExitBar(
@@ -162,7 +168,7 @@ void CVideoWorker::Run(unsigned nCore)
         }
 
         DataMemBarrier();
-        unsigned nSlot = nDone & 1u;
+        unsigned nSlot = nDone % VIDEO_STAGE_COUNT;
         const TVideoJob Job = m_Jobs[nSlot];
         const u16 *pSrc = s_StageBuf[nSlot];
 
@@ -171,15 +177,30 @@ void CVideoWorker::Run(unsigned nCore)
         if (Job.pFB != 0 && Job.pFBBase != 0 && Job.nDstPitch != 0
             && Job.nSrcW > 0 && Job.nSrcH > 0)
         {
+            unsigned nFBSize = Job.pFB->GetSize();
+            unsigned nPageBytes = Job.nDstPitch * Job.nDstH;
+            unsigned nMaxPagesBySize = (nPageBytes > 0u) ? (nFBSize / nPageBytes) : 1u;
+            unsigned nPages = (Job.nVPageCount > 0u) ? Job.nVPageCount : 2u;
+            if (nPages > nMaxPagesBySize)
+                nPages = (nMaxPagesBySize > 0u) ? nMaxPagesBySize : 1u;
+            unsigned nPage = (Job.nFBPage < nPages) ? Job.nFBPage : 0u;
+
             if (Job.bClearBothPages)
             {
-                memset(Job.pFBBase, 0, Job.nDstPitch * Job.nDstH * 2u);
+                unsigned nClearBytes = nPageBytes * nPages;
+                if (nClearBytes > nFBSize)
+                    nClearBytes = nFBSize;
+                memset(Job.pFBBase, 0, nClearBytes);
                 s_WorkerBlitCache.nSrcW = 0;
             }
             else if (Job.bClearTopStrip)
             {
-                memset(Job.pFBBase, 0, Job.nDstPitch * 22u);
-                memset(Job.pFBBase + Job.nDstH * Job.nDstPitch, 0, Job.nDstPitch * 22u);
+                for (unsigned p = 0; p < nPages; p++)
+                {
+                    unsigned nOff = p * nPageBytes;
+                    if (nOff + Job.nDstPitch * 22u <= nFBSize)
+                        memset(Job.pFBBase + nOff, 0, Job.nDstPitch * 22u);
+                }
             }
 
             BlitCachePrepare(
@@ -192,7 +213,7 @@ void CVideoWorker::Run(unsigned nCore)
                 3,
                 Job.nFilter);
 
-            u8 *pPageBase = Job.pFBBase + (Job.bFBPage ? (Job.nDstH * Job.nDstPitch) : 0u);
+            u8 *pPageBase = Job.pFBBase + nPage * Job.nDstH * Job.nDstPitch;
 
             BlitRGB565Fast(
                 pPageBase,
@@ -210,13 +231,21 @@ void CVideoWorker::Run(unsigned nCore)
                 DrawExitBar(pPageBase, Job.nDstPitch, Job.nDstW, Job.nStartHoldMs);
             }
 
+            if (m_pTimer != 0)
+                m_nLastBlitUs = m_pTimer->GetClockTicks() - nStartUs;
+
+            // Queue page flip BEFORE waiting for VBlank so the VideoCore mailbox
+            // round-trip never misses the VBlank edge and flips a full frame late.
             LockMailbox();
-            Job.pFB->SetVirtualOffset(0, Job.bFBPage ? Job.nDstH : 0u);
+            Job.pFB->SetVirtualOffset(0, nPage * Job.nDstH);
+            Job.pFB->WaitForVerticalSync();
+            m_nVisiblePage = nPage;
             UnlockMailbox();
         }
-
-        if (m_pTimer != 0)
+        else if (m_pTimer != 0)
+        {
             m_nLastBlitUs = m_pTimer->GetClockTicks() - nStartUs;
+        }
 
         DataMemBarrier();
         m_nDoneSeq = nDone + 1u;

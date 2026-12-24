@@ -49,6 +49,7 @@ static const char *FilterToString(TVideoFilter Filter)
     case VideoFilterNearest:       return "nearest";
     case VideoFilterBilinear:      return "bilinear";
     case VideoFilterSharpBilinear: return "sharp_bilinear";
+    case VideoFilterCRT:           return "crt";
     default:                       return "sharp_bilinear";
     }
 }
@@ -57,8 +58,10 @@ static TVideoFilter StringToFilter(const char *pValue)
 {
     if (StrEq(pValue, "nearest") || StrEq(pValue, "raw") || StrEq(pValue, "0"))
         return VideoFilterNearest;
-    if (StrEq(pValue, "bilinear") || StrEq(pValue, "1"))
+    if (StrEq(pValue, "bilinear") || StrEq(pValue, "smooth") || StrEq(pValue, "1"))
         return VideoFilterBilinear;
+    if (StrEq(pValue, "crt") || StrEq(pValue, "crt-pi") || StrEq(pValue, "3"))
+        return VideoFilterCRT;
     return VideoFilterSharpBilinear;
 }
 

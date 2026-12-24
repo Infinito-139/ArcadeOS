@@ -465,8 +465,17 @@ void CMenuManager::ToggleSetting(void)
     }
     else if (m_SettingsSelection == 2 && m_pRetroHost != 0)
     {
-        unsigned nNext = ((unsigned) m_pRetroHost->GetVideoFilter() + 1u) % VideoFilterCount;
-        m_pRetroHost->SetVideoFilter((TVideoFilter) nNext);
+        // Order: Raw -> Sharp -> Smooth -> CRT
+        TVideoFilter Next;
+        switch (m_pRetroHost->GetVideoFilter())
+        {
+        case VideoFilterNearest:       Next = VideoFilterSharpBilinear; break;
+        case VideoFilterSharpBilinear: Next = VideoFilterBilinear;      break;
+        case VideoFilterBilinear:      Next = VideoFilterCRT;           break;
+        case VideoFilterCRT:
+        default:                       Next = VideoFilterNearest;       break;
+        }
+        m_pRetroHost->SetVideoFilter(Next);
         m_pSettingsMsg = "Video filter saved";
         bChanged = TRUE;
     }

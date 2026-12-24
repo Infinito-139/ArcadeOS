@@ -209,7 +209,8 @@ static void RunStoredZipExtractionTest(CLogger *pLogger)
 
 CKernel::CKernel(void)
 :
-    m_Graphics(m_Options.GetWidth(), m_Options.GetHeight(), TRUE),
+    m_pFrameBuffer(0),
+    m_pGraphics(0),
     m_Timer(&m_Interrupt),
     m_FrameTimer(&m_Interrupt, FrameTimerHandler, this),
     m_Logger(m_Options.GetLogLevel(), &m_Timer),
@@ -221,7 +222,7 @@ CKernel::CKernel(void)
     m_EMMC(&m_Interrupt, &m_Timer, &m_ActLED),
     m_Audio(&m_Interrupt, &m_Timer, &m_Logger),
     m_pKeyboard(0),
-    m_RetroHost(&m_Graphics, &m_Audio, &m_InputManager, &m_Timer, &m_Logger),
+    m_RetroHost(0, &m_Audio, &m_InputManager, &m_Timer, &m_Logger),
     m_nDiagnosticCount(0),
     m_nLastDroppedEvents(0),
     m_nLastThermalTicks(0),
@@ -258,7 +259,54 @@ boolean CKernel::Initialize(void)
     boolean bOK = TRUE;
 
     if (bOK)
-        bOK = m_Graphics.Initialize();
+    {
+        unsigned nW = m_Options.GetWidth();
+        unsigned nH = m_Options.GetHeight();
+        if (nW == 0 || nH == 0)
+        {
+            CBcmPropertyTags Tags;
+            TPropertyTagDisplayDimensions Dims;
+            if (Tags.GetTag(PROPTAG_GET_DISPLAY_DIMENSIONS, &Dims, sizeof(Dims))
+                && Dims.nWidth >= 640 && Dims.nWidth <= 4096
+                && Dims.nHeight >= 480 && Dims.nHeight <= 2160)
+            {
+                nW = Dims.nWidth;
+                nH = Dims.nHeight;
+            }
+            else
+            {
+                nW = 640;
+                nH = 480;
+            }
+        }
+
+        // Allocate 3 vertical hardware pages for genuine VSync triple buffering.
+        m_pFrameBuffer = new CBcmFrameBuffer(nW, nH, 16, nW, 3u * nH, 0, TRUE);
+        bOK = (m_pFrameBuffer != 0) && m_pFrameBuffer->Initialize();
+
+        if (bOK)
+        {
+            unsigned nPageBytes = m_pFrameBuffer->GetPitch() * m_pFrameBuffer->GetHeight();
+            if (nPageBytes == 0u
+                || m_pFrameBuffer->GetVirtHeight() < m_pFrameBuffer->GetHeight() * 3u
+                || m_pFrameBuffer->GetSize() < nPageBytes * 3u)
+            {
+                // Fallback to double buffering if VideoCore clamped the 3-page request.
+                delete m_pFrameBuffer;
+                m_pFrameBuffer = new CBcmFrameBuffer(nW, nH, 16, nW, 2u * nH, 0, TRUE);
+                bOK = (m_pFrameBuffer != 0) && m_pFrameBuffer->Initialize();
+            }
+        }
+
+        if (bOK)
+        {
+            m_pGraphics = new C2DGraphics(m_pFrameBuffer);
+            bOK = (m_pGraphics != 0) && m_pGraphics->Initialize();
+        }
+
+        if (bOK)
+            m_RetroHost.SetGraphics(m_pGraphics);
+    }
 
     if (bOK)
     {
@@ -314,12 +362,15 @@ boolean CKernel::Initialize(void)
 
 void CKernel::RenderBootScreen(const char *pStatus, const char *pDetail)
 {
-    unsigned nW = m_Graphics.GetWidth();
-    unsigned nH = m_Graphics.GetHeight();
+    if (m_pGraphics == 0)
+        return;
+
+    unsigned nW = m_pGraphics->GetWidth();
+    unsigned nH = m_pGraphics->GetHeight();
     unsigned nTitleScale = (nW >= 1100) ? 3u : 2u;
     unsigned nSubScale = (nH >= 700) ? 2u : 1u;
 
-    UIDrawGradientV(m_Graphics, 0, 0, nW, nH, UI_COLOR_HEADER, UI_COLOR_BG);
+    UIDrawGradientV(*m_pGraphics, 0, 0, nW, nH, UI_COLOR_HEADER, UI_COLOR_BG);
 
     unsigned nCardW = (nW > 120) ? (nW - 120) : nW;
     if (nCardW > 760) nCardW = 760;
@@ -327,12 +378,12 @@ void CKernel::RenderBootScreen(const char *pStatus, const char *pDetail)
     unsigned nCardX = (nW - nCardW) / 2;
     unsigned nCardY = (nH - nCardH) / 2;
 
-    UIDrawRoundGradientV(m_Graphics, nCardX, nCardY, nCardW, nCardH, 10u, UI_COLOR_PANEL, UI_COLOR_PANEL_DARK);
-    UIDrawRoundOutline(m_Graphics, nCardX, nCardY, nCardW, nCardH, 10u, UI_COLOR_BORDER);
+    UIDrawRoundGradientV(*m_pGraphics, nCardX, nCardY, nCardW, nCardH, 10u, UI_COLOR_PANEL, UI_COLOR_PANEL_DARK);
+    UIDrawRoundOutline(*m_pGraphics, nCardX, nCardY, nCardW, nCardH, 10u, UI_COLOR_BORDER);
 
     unsigned nTitleY = nCardY + ((nH >= 700) ? 36u : 22u);
     UIDrawTextScaled(
-        m_Graphics,
+        *m_pGraphics,
         (int) (nW / 2),
         (int) nTitleY,
         UI_COLOR_ACCENT,
@@ -341,11 +392,11 @@ void CKernel::RenderBootScreen(const char *pStatus, const char *pDetail)
         C2DGraphics::AlignCenter);
 
     unsigned nLineY = nTitleY + 16u * nTitleScale + ((nH >= 700) ? 24u : 14u);
-    m_Graphics.DrawRect(nCardX + 40, nLineY, nCardW - 80, 2, UI_COLOR_BORDER);
+    m_pGraphics->DrawRect(nCardX + 40, nLineY, nCardW - 80, 2, UI_COLOR_BORDER);
 
     unsigned nStatusY = nLineY + ((nH >= 700) ? 22u : 14u);
     UIDrawTextScaled(
-        m_Graphics,
+        *m_pGraphics,
         (int) (nW / 2),
         (int) nStatusY,
         UI_COLOR_AMBER,
@@ -357,7 +408,7 @@ void CKernel::RenderBootScreen(const char *pStatus, const char *pDetail)
     {
         unsigned nDetailY = nStatusY + 16u * nSubScale + ((nH >= 700) ? 14u : 8u);
         UIDrawTextFit(
-            m_Graphics,
+            *m_pGraphics,
             nW / 2,
             nDetailY,
             nCardW - 48,
@@ -367,7 +418,17 @@ void CKernel::RenderBootScreen(const char *pStatus, const char *pDetail)
             C2DGraphics::AlignCenter);
     }
 
-    m_Graphics.UpdateDisplay();
+    if (m_pFrameBuffer != 0)
+    {
+#ifdef ARM_ALLOW_MULTI_CORE
+        CVideoWorker::LockMailbox();
+#endif
+        m_pFrameBuffer->SetVirtualOffset(0, 0);
+#ifdef ARM_ALLOW_MULTI_CORE
+        CVideoWorker::UnlockMailbox();
+#endif
+    }
+    m_pGraphics->UpdateDisplay();
 }
 
 TShutdownMode CKernel::Run(void)
@@ -1077,18 +1138,21 @@ boolean CKernel::UpdateDiagnostics(void)
 
 void CKernel::RenderDiagnosticsPanel(void)
 {
-    unsigned nW = m_Graphics.GetWidth();
-    unsigned nH = m_Graphics.GetHeight();
+    if (m_pGraphics == 0)
+        return;
+
+    unsigned nW = m_pGraphics->GetWidth();
+    unsigned nH = m_pGraphics->GetHeight();
 
     unsigned nPanelX = 12;
     unsigned nPanelW = (nW > 24) ? (nW - 24) : nW;
     unsigned nPanelH = 98;
     unsigned nPanelY = (nH > 128) ? (nH - 128) : 0;
 
-    m_Graphics.DrawRect(nPanelX, nPanelY, nPanelW, nPanelH, UI_COLOR_PANEL_DARK);
-    m_Graphics.DrawRectOutline(nPanelX, nPanelY, nPanelW, nPanelH, UI_COLOR_BORDER);
-    m_Graphics.DrawRect(nPanelX, nPanelY, nPanelW, 18, UI_COLOR_HEADER);
-    m_Graphics.DrawText(
+    m_pGraphics->DrawRect(nPanelX, nPanelY, nPanelW, nPanelH, UI_COLOR_PANEL_DARK);
+    m_pGraphics->DrawRectOutline(nPanelX, nPanelY, nPanelW, nPanelH, UI_COLOR_BORDER);
+    m_pGraphics->DrawRect(nPanelX, nPanelY, nPanelW, 18, UI_COLOR_HEADER);
+    m_pGraphics->DrawText(
         nPanelX + 10,
         nPanelY + 2,
         UI_COLOR_TEXT_DIM,
@@ -1132,13 +1196,13 @@ void CKernel::RenderDiagnosticsPanel(void)
         if (strlen(LineBuf) > nMaxChars && nMaxChars < sizeof(LineBuf))
             LineBuf[nMaxChars] = '\0';
 
-        m_Graphics.DrawText(nPanelX + 10, nPanelY + 20 + i * 15, Color, LineBuf);
+        m_pGraphics->DrawText(nPanelX + 10, nPanelY + 20 + i * 15, Color, LineBuf);
     }
 
     // Bottom status bar
     unsigned nBarY = (nH > 24) ? (nH - 24) : 0;
-    m_Graphics.DrawRect(0, nBarY, nW, 24, UI_COLOR_HEADER);
-    m_Graphics.DrawRect(0, nBarY, nW, 1, UI_COLOR_BORDER);
+    m_pGraphics->DrawRect(0, nBarY, nW, 24, UI_COLOR_HEADER);
+    m_pGraphics->DrawRect(0, nBarY, nW, 1, UI_COLOR_BORDER);
 
     char ZipBuf[96];
     ZipBuf[0] = '\0';
@@ -1159,7 +1223,7 @@ void CKernel::RenderDiagnosticsPanel(void)
             AppendStr(ZipBuf, sizeof(ZipBuf), " [TRUNC]");
     }
 
-    m_Graphics.DrawText(
+    m_pGraphics->DrawText(
         14,
         nBarY + 5,
         s_ZipInventory.bTruncated ? UI_COLOR_WARN : UI_COLOR_TEXT_DIM,
@@ -1188,7 +1252,7 @@ void CKernel::RenderDiagnosticsPanel(void)
         AudioColor = UI_COLOR_OK;
     }
 
-    m_Graphics.DrawText(
+    m_pGraphics->DrawText(
         nW - 14,
         nBarY + 5,
         AudioColor,
@@ -1198,8 +1262,11 @@ void CKernel::RenderDiagnosticsPanel(void)
 
 void CKernel::RenderFullFrame(void)
 {
-    m_Menu.Render(m_Graphics);
-    m_Graphics.UpdateDisplay();
+    if (m_pGraphics == 0)
+        return;
+
+    m_Menu.Render(*m_pGraphics);
+    m_pGraphics->UpdateDisplay();
 }
 
 struct TZipVerifySink
