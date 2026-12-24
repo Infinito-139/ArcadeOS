@@ -15,7 +15,11 @@ extern "C" {
 
 #define RETRO_DEVICE_NONE         0
 #define RETRO_DEVICE_JOYPAD       1
+#define RETRO_DEVICE_KEYBOARD     3
 #define RETRO_DEVICE_SUBCLASS(base, id) ((((id) + 1u) << 8) | (base))
+
+#define RETROK_TAB                9
+#define RETROK_F2                 283
 
 #define RETRO_DEVICE_ID_JOYPAD_B      0
 #define RETRO_DEVICE_ID_JOYPAD_Y      1

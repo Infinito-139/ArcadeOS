@@ -25,6 +25,10 @@ CMenuManager::CMenuManager(void)
     m_pLaunchGameContext(0),
     m_pSettingsChanged(0),
     m_pSettingsChangedContext(0),
+    m_pRestartCallback(0),
+    m_pRestartContext(0),
+    m_pShutdownCallback(0),
+    m_pShutdownContext(0),
     m_pAudio(0),
     m_pRetroHost(0),
     m_bHasVerifyResult(FALSE),
@@ -163,6 +167,22 @@ void CMenuManager::SetSettingsChangedCallback(
 {
     m_pSettingsChanged = pCallback;
     m_pSettingsChangedContext = pContext;
+}
+
+void CMenuManager::SetRestartCallback(
+    TSystemActionCallback pCallback,
+    void *pContext)
+{
+    m_pRestartCallback = pCallback;
+    m_pRestartContext = pContext;
+}
+
+void CMenuManager::SetShutdownCallback(
+    TSystemActionCallback pCallback,
+    void *pContext)
+{
+    m_pShutdownCallback = pCallback;
+    m_pShutdownContext = pContext;
 }
 
 void CMenuManager::SetPortIsKnownGamePad(unsigned nPort, boolean bIsKnown)
@@ -355,9 +375,9 @@ void CMenuManager::MoveSelection(int nDirection)
     if (m_Page == MenuPageSettings)
     {
         if (nDirection < 0)
-            m_SettingsSelection = (m_SettingsSelection == 0) ? 5 : m_SettingsSelection - 1;
+            m_SettingsSelection = (m_SettingsSelection == 0) ? 7 : m_SettingsSelection - 1;
         else
-            m_SettingsSelection = (m_SettingsSelection == 5) ? 0 : m_SettingsSelection + 1;
+            m_SettingsSelection = (m_SettingsSelection == 7) ? 0 : m_SettingsSelection + 1;
         return;
     }
 
@@ -493,6 +513,18 @@ void CMenuManager::ConfirmSelection(void)
             m_pSettingsMsg = "Controls reset to default";
             if (m_pSettingsChanged != 0)
                 m_pSettingsChanged(m_pSettingsChangedContext);
+            return;
+        }
+        if (m_SettingsSelection == 6)
+        {
+            if (m_pRestartCallback != 0)
+                m_pRestartCallback(m_pRestartContext);
+            return;
+        }
+        if (m_SettingsSelection == 7)
+        {
+            if (m_pShutdownCallback != 0)
+                m_pShutdownCallback(m_pShutdownContext);
             return;
         }
 
@@ -725,12 +757,22 @@ void CMenuManager::RenderMainPage(
         boolean bSelected = (i == m_Selection);
         if (bSelected)
         {
-            Graphics.DrawRect(nX + 18, nRowY, nW - 36, 44, UI_COLOR_SELECT_BG);
-            Graphics.DrawRect(nX + 18, nRowY, 4, 44, UI_COLOR_ACCENT);
+            UIDrawRoundGradientV(
+                Graphics,
+                nX + 18,
+                nRowY,
+                nW - 36,
+                44,
+                6u,
+                UI_COLOR_ACCENT,
+                COLOR2D(0, 114, 198));
+            UIDrawRoundRect(Graphics, nX + 21, nRowY + 6, 4, 32, 2u, UI_COLOR_TEXT);
+            UIDrawRoundOutline(Graphics, nX + 18, nRowY, nW - 36, 44, 6u, UI_COLOR_AMBER);
         }
         else
         {
-            Graphics.DrawRectOutline(nX + 18, nRowY, nW - 36, 44, UI_COLOR_BORDER);
+            UIDrawRoundRect(Graphics, nX + 18, nRowY, nW - 36, 44, 6u, UI_COLOR_PANEL_DARK);
+            UIDrawRoundOutline(Graphics, nX + 18, nRowY, nW - 36, 44, 6u, UI_COLOR_BORDER);
         }
 
         Graphics.DrawText(
@@ -769,8 +811,8 @@ void CMenuManager::RenderGamesPage(
     unsigned nGap = bSplit ? 18u : 10u;
 
     // Footer estilo arcade com badges dos botoes
-    Graphics.DrawRect(nX, nFooterY, nW, nFooterH, UI_COLOR_PANEL_DARK);
-    Graphics.DrawRect(nX, nFooterY, nW, 2, UI_COLOR_BORDER);
+    UIDrawRoundRect(Graphics, nX, nFooterY, nW, nFooterH, 8u, UI_COLOR_PANEL_DARK);
+    UIDrawRoundOutline(Graphics, nX, nFooterY, nW, nFooterH, 8u, UI_COLOR_BORDER);
     {
         unsigned nBtnH = bTall ? 28u : 20u;
         unsigned nBtnY = nFooterY + (nFooterH - nBtnH) / 2u + 1u;
@@ -800,8 +842,8 @@ void CMenuManager::RenderGamesPage(
 
     if (nCount == 0)
     {
-        UIDrawGradientV(Graphics, nX, nY, nW, nBodyH, UI_COLOR_PANEL, UI_COLOR_PANEL_DARK);
-        Graphics.DrawRectOutline(nX, nY, nW, nBodyH, UI_COLOR_BORDER);
+        UIDrawRoundGradientV(Graphics, nX, nY, nW, nBodyH, 8u, UI_COLOR_PANEL, UI_COLOR_PANEL_DARK);
+        UIDrawRoundOutline(Graphics, nX, nY, nW, nBodyH, 8u, UI_COLOR_BORDER);
         UIDrawTextScaled(
             Graphics,
             (int) (nX + nW / 2),
@@ -851,8 +893,8 @@ void CMenuManager::RenderGamesPage(
     }
 
     // Painel da lista de jogos
-    UIDrawGradientV(Graphics, nListX, nListY, nListW, nListH, UI_COLOR_PANEL, UI_COLOR_PANEL_DARK);
-    Graphics.DrawRectOutline(nListX, nListY, nListW, nListH, UI_COLOR_BORDER);
+    UIDrawRoundGradientV(Graphics, nListX, nListY, nListW, nListH, 8u, UI_COLOR_PANEL, UI_COLOR_PANEL_DARK);
+    UIDrawRoundOutline(Graphics, nListX, nListY, nListW, nListH, 8u, UI_COLOR_BORDER);
 
     unsigned nRowH = (nListScale >= 2u) ? ((nH >= 900) ? 50u : 44u) : 26u;
     unsigned nInnerPad = 10u;
@@ -880,16 +922,19 @@ void CMenuManager::RenderGamesPage(
 
         if (bSelected)
         {
-            UIDrawGradientV(
+            unsigned nSelH = nRowH - 4;
+            UIDrawRoundGradientV(
                 Graphics,
                 nListX + nInnerPad,
                 nRowY,
                 nItemW,
-                nRowH - 4,
+                nSelH,
+                6u,
                 UI_COLOR_ACCENT,
                 COLOR2D(0, 114, 198));
-            Graphics.DrawRect(nListX + nInnerPad, nRowY, 6, nRowH - 4, UI_COLOR_TEXT);
-            Graphics.DrawRectOutline(nListX + nInnerPad, nRowY, nItemW, nRowH - 4, UI_COLOR_AMBER);
+            if (nSelH > 12u)
+                UIDrawRoundRect(Graphics, nListX + nInnerPad + 4, nRowY + 6, 4, nSelH - 12u, 2u, UI_COLOR_TEXT);
+            UIDrawRoundOutline(Graphics, nListX + nInnerPad, nRowY, nItemW, nSelH, 6u, UI_COLOR_AMBER);
         }
         else
         {
@@ -940,12 +985,12 @@ void CMenuManager::RenderGamesPage(
         unsigned nTrackX = nListX + nListW - nInnerPad - nScrollW;
         unsigned nTrackY = nListY + nInnerPad;
         unsigned nTrackH = (nListH > nInnerPad * 2) ? (nListH - nInnerPad * 2) : 20;
-        Graphics.DrawRect(nTrackX, nTrackY, nScrollW, nTrackH, UI_COLOR_BG);
+        UIDrawRoundRect(Graphics, nTrackX, nTrackY, nScrollW, nTrackH, 4u, UI_COLOR_BG);
         unsigned nThumbH = (nCount > nVisible) ? ((nTrackH * nVisible) / nCount) : nTrackH;
         if (nThumbH < 24) nThumbH = (nTrackH < 24) ? nTrackH : 24;
         unsigned nThumbMaxY = (nTrackH > nThumbH) ? (nTrackH - nThumbH) : 0;
         unsigned nThumbY = nTrackY + ((nCount > 1) ? ((nThumbMaxY * m_GameSelection) / (nCount - 1)) : 0);
-        Graphics.DrawRect(nTrackX, nThumbY, nScrollW, nThumbH, UI_COLOR_ACCENT);
+        UIDrawRoundRect(Graphics, nTrackX, nThumbY, nScrollW, nThumbH, 4u, UI_COLOR_ACCENT);
     }
 
     // Card de destaque do jogo selecionado (estilo Pandora Box)
@@ -957,9 +1002,8 @@ void CMenuManager::RenderGamesPage(
     const char *pSelTitle = (bHasMeta && Meta.pTitle != 0 && Meta.pTitle[0] != '\0')
         ? Meta.pTitle : CGameDB::GetDisplayTitle(pSelFile->Path, SelFallback, sizeof(SelFallback));
 
-    UIDrawGradientV(Graphics, nCardX, nCardY, nCardW, nCardH, UI_COLOR_PANEL, UI_COLOR_PANEL_DARK);
-    Graphics.DrawRect(nCardX, nCardY, nCardW, 4, UI_COLOR_ACCENT);
-    Graphics.DrawRectOutline(nCardX, nCardY, nCardW, nCardH, UI_COLOR_BORDER);
+    UIDrawRoundGradientV(Graphics, nCardX, nCardY, nCardW, nCardH, 8u, UI_COLOR_PANEL, UI_COLOR_PANEL_DARK);
+    UIDrawRoundOutline(Graphics, nCardX, nCardY, nCardW, nCardH, 8u, UI_COLOR_BORDER);
 
     char YearBuf[16];
     YearBuf[0] = '\0';
@@ -989,21 +1033,24 @@ void CMenuManager::RenderGamesPage(
     {
         unsigned nPad = 20u;
         // Area de thumbnail (SD:/thumbnails/<jogo>.png) ou banner azul MAME
-        unsigned nBannerH = (nCardH * 46u) / 100u;
-        if (nBannerH > 290) nBannerH = 290;
-        UIDrawGradientV(
+        unsigned nBannerH = (nCardH * 52u) / 100u;
+        if (nBannerH > 340) nBannerH = 340;
+        UIDrawRoundGradientV(
             Graphics,
             nCardX + nPad,
             nCardY + nPad,
             nCardW - nPad * 2,
             nBannerH,
+            6u,
             COLOR2D(0, 108, 192),
             UI_COLOR_PANEL_DARK);
-        Graphics.DrawRectOutline(
+        UIDrawRoundOutline(
+            Graphics,
             nCardX + nPad,
             nCardY + nPad,
             nCardW - nPad * 2,
             nBannerH,
+            6u,
             UI_COLOR_BORDER);
 
         if (m_nThumbFileIndex != nSelFile)
@@ -1074,31 +1121,11 @@ void CMenuManager::RenderGamesPage(
         UIDrawTextFit(Graphics, nCardX + nPad, nInfoY + 18, nCardW - nPad * 2, UI_COLOR_TEXT, pMfg, 1);
         nInfoY += 44u;
 
-        if (pCat[0] != '\0' && nInfoY + 50 < nCardY + nCardH - 72)
+        if (pCat[0] != '\0' && nInfoY + 42 < nCardY + nCardH - nPad)
         {
             UIDrawTextScaled(Graphics, (int) (nCardX + nPad), (int) nInfoY, UI_COLOR_TEXT_DIM, "CATEGORY", 1);
             UIDrawTextFit(Graphics, nCardX + nPad, nInfoY + 18, nCardW - nPad * 2, UI_COLOR_AMBER, pCat, 1);
         }
-
-        unsigned nPlayH = 52u;
-        unsigned nPlayY = nCardY + nCardH - nPad - nPlayH;
-        UIDrawGradientV(
-            Graphics,
-            nCardX + nPad,
-            nPlayY,
-            nCardW - nPad * 2,
-            nPlayH,
-            UI_COLOR_ACCENT,
-            COLOR2D(0, 114, 178));
-        Graphics.DrawRectOutline(nCardX + nPad, nPlayY, nCardW - nPad * 2, nPlayH, UI_COLOR_TEXT);
-        UIDrawTextScaled(
-            Graphics,
-            (int) (nCardX + nCardW / 2),
-            (int) (nPlayY + (nPlayH - 32u) / 2u),
-            UI_COLOR_BG,
-            "PLAY",
-            2,
-            C2DGraphics::AlignCenter);
     }
     else
     {
@@ -1295,9 +1322,8 @@ void CMenuManager::RenderSettingsPage(
     unsigned nFooterY = nY + nH - nFooterH;
     unsigned nBodyH = (nFooterY > nY + 10) ? (nFooterY - nY - 10) : 200;
 
-    UIDrawGradientV(Graphics, nX, nY, nW, nBodyH, UI_COLOR_PANEL, UI_COLOR_PANEL_DARK);
-    Graphics.DrawRect(nX, nY, nW, 3, UI_COLOR_ACCENT);
-    Graphics.DrawRectOutline(nX, nY, nW, nBodyH, UI_COLOR_BORDER);
+    UIDrawRoundGradientV(Graphics, nX, nY, nW, nBodyH, 8u, UI_COLOR_PANEL, UI_COLOR_PANEL_DARK);
+    UIDrawRoundOutline(Graphics, nX, nY, nW, nBodyH, 8u, UI_COLOR_BORDER);
 
     const char *pOutName = (m_pAudio != 0)
         ? ((m_pAudio->GetOutput() == AudioOutputHDMI) ? "HDMI" : "3.5mm Jack")
@@ -1307,51 +1333,58 @@ void CMenuManager::RenderSettingsPage(
     const char *pFilterName = (m_pRetroHost != 0)
         ? m_pRetroHost->GetVideoFilterName() : "Unavailable";
 
-    const char *Labels[6] =
+    const char *Labels[8] =
     {
         "Audio Output",
         "Sound",
         "Video Filter",
         "Remap Player 1",
         "Remap Player 2",
-        "Reset Controls"
+        "Reset Controls",
+        "Restart System",
+        "Shutdown"
     };
-    const char *Values[6] =
+    const char *Values[8] =
     {
         pOutName,
         pMuteText,
         pFilterName,
         "SET",
         "SET",
-        "DEFAULT"
+        "DEFAULT",
+        "REBOOT",
+        "POWER OFF"
     };
 
     unsigned nPadX = (nW >= 900) ? 44u : 20u;
-    unsigned nRowH = (nScale >= 2u) ? 58u : 38u;
-    unsigned nStep = nRowH + ((nScale >= 2u) ? 14u : 8u);
-    unsigned nTotalH = 6u * nStep - ((nScale >= 2u) ? 14u : 8u);
-    unsigned nRowY = nY + ((nBodyH > nTotalH + 54u) ? ((nBodyH - 42u - nTotalH) / 2u) : 18u);
+    unsigned nRowH = (nScale >= 2u) ? ((nH >= 700) ? 54u : 46u) : 28u;
+    unsigned nRowGap = (nScale >= 2u) ? ((nH >= 700) ? 10u : 8u) : 4u;
+    unsigned nStep = nRowH + nRowGap;
+    unsigned nTotalH = 8u * nStep - nRowGap;
+    unsigned nRowY = nY + ((nBodyH > nTotalH + 44u) ? ((nBodyH - 34u - nTotalH) / 2u) : 10u);
 
-    for (unsigned i = 0; i < 6; i++)
+    for (unsigned i = 0; i < 8; i++)
     {
         boolean bSelected = (i == m_SettingsSelection);
         if (bSelected)
         {
-            UIDrawGradientV(
+            UIDrawRoundGradientV(
                 Graphics,
                 nX + nPadX,
                 nRowY,
                 nW - nPadX * 2,
                 nRowH,
+                6u,
                 UI_COLOR_ACCENT,
                 COLOR2D(0, 114, 198));
-            Graphics.DrawRect(nX + nPadX, nRowY, 6, nRowH, UI_COLOR_TEXT);
-            Graphics.DrawRectOutline(nX + nPadX, nRowY, nW - nPadX * 2, nRowH, UI_COLOR_AMBER);
+            if (nRowH > 12u)
+                UIDrawRoundRect(Graphics, nX + nPadX + 4, nRowY + 6, 4, nRowH - 12u, 2u, UI_COLOR_TEXT);
+            UIDrawRoundOutline(Graphics, nX + nPadX, nRowY, nW - nPadX * 2, nRowH, 6u, UI_COLOR_AMBER);
         }
         else
         {
-            Graphics.DrawRect(nX + nPadX, nRowY, nW - nPadX * 2, nRowH, UI_COLOR_PANEL_DARK);
-            Graphics.DrawRectOutline(nX + nPadX, nRowY, nW - nPadX * 2, nRowH, UI_COLOR_BORDER);
+            UIDrawRoundRect(Graphics, nX + nPadX, nRowY, nW - nPadX * 2, nRowH, 6u, UI_COLOR_PANEL_DARK);
+            UIDrawRoundOutline(Graphics, nX + nPadX, nRowY, nW - nPadX * 2, nRowH, 6u, UI_COLOR_BORDER);
         }
 
         unsigned nTextY = nRowY + (nRowH - 16u * nScale) / 2u;
@@ -1394,8 +1427,8 @@ void CMenuManager::RenderSettingsPage(
         C2DGraphics::AlignCenter);
 
     // Footer
-    Graphics.DrawRect(nX, nFooterY, nW, nFooterH, UI_COLOR_PANEL_DARK);
-    Graphics.DrawRect(nX, nFooterY, nW, 2, UI_COLOR_BORDER);
+    UIDrawRoundRect(Graphics, nX, nFooterY, nW, nFooterH, 8u, UI_COLOR_PANEL_DARK);
+    UIDrawRoundOutline(Graphics, nX, nFooterY, nW, nFooterH, 8u, UI_COLOR_BORDER);
     {
         unsigned nBtnH = bTall ? 28u : 20u;
         unsigned nBtnY = nFooterY + (nFooterH - nBtnH) / 2u + 1u;
@@ -1430,8 +1463,8 @@ void CMenuManager::RenderRemapOverlay(
         "R1 (Run / Heavy Kick)",
         "L2 (Extra 1)",
         "R2 (Extra 2)",
-        "SELECT (Coin / Settings)",
-        "START (Start / Hold 3s Exit)"
+        "SELECT (Coin / Hold 2s Service)",
+        "START (Start / Hold 2s Menu)"
     };
 
     unsigned nTitleScale = (nW >= 900) ? 2u : 1u;
@@ -1441,9 +1474,8 @@ void CMenuManager::RenderRemapOverlay(
     unsigned nCardX = nX + (nW - nCardW) / 2;
     unsigned nCardY = nY + (nH - nCardH) / 2;
 
-    UIDrawGradientV(Graphics, nCardX, nCardY, nCardW, nCardH, UI_COLOR_PANEL, UI_COLOR_PANEL_DARK);
-    Graphics.DrawRect(nCardX, nCardY, nCardW, 4, UI_COLOR_ACCENT);
-    Graphics.DrawRectOutline(nCardX, nCardY, nCardW, nCardH, UI_COLOR_ACCENT);
+    UIDrawRoundGradientV(Graphics, nCardX, nCardY, nCardW, nCardH, 10u, UI_COLOR_PANEL, UI_COLOR_PANEL_DARK);
+    UIDrawRoundOutline(Graphics, nCardX, nCardY, nCardW, nCardH, 10u, UI_COLOR_ACCENT);
 
     UIDrawTextScaled(
         Graphics,

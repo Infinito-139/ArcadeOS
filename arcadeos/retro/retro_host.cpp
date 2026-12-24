@@ -1,9 +1,11 @@
 #include "retro_host.h"
 #include "../metadata/gamedb.h"
+#include "../video/ui_draw.h"
 #include "../video/ui_palette.h"
 #include "../video/video_blit.h"
 
 #include <circle/bcmframebuffer.h>
+#include <circle/chargenerator.h>
 #include <circle/string.h>
 #include <circle/usb/usbgamepad.h>
 #include <stdarg.h>
@@ -39,6 +41,15 @@ CRetroHost::CRetroHost(
     m_bStartHoldActive(FALSE),
     m_nStartHoldStartTicks(0),
     m_nStartHoldMs(0),
+    m_bSelectHoldActive(FALSE),
+    m_nSelectHoldStartTicks(0),
+    m_bWaitStartRelease(FALSE),
+    m_bWaitSelectRelease(FALSE),
+    m_bRawConfirmDown(FALSE),
+    m_bRawBackDown(FALSE),
+    m_bKeyConfirmDown(FALSE),
+    m_nInjectKey(0),
+    m_nInjectFramesLeft(0),
     m_nLastRawButton(0),
     m_bFrameSubmitted(FALSE),
     m_bFBPage(FALSE),
@@ -82,6 +93,15 @@ void CRetroHost::ClearInputState(void)
     m_bStartHoldActive = FALSE;
     m_nStartHoldStartTicks = 0;
     m_nStartHoldMs = 0;
+    m_bSelectHoldActive = FALSE;
+    m_nSelectHoldStartTicks = 0;
+    m_bWaitStartRelease = FALSE;
+    m_bWaitSelectRelease = FALSE;
+    m_bRawConfirmDown = FALSE;
+    m_bRawBackDown = FALSE;
+    m_bKeyConfirmDown = FALSE;
+    m_nInjectKey = 0;
+    m_nInjectFramesLeft = 0;
     m_nLastRawButton = 0;
 }
 
@@ -96,30 +116,314 @@ boolean CRetroHost::IsStartPressed(void) const
     return (P1 & (u16) (1u << RETRO_DEVICE_ID_JOYPAD_START)) != 0;
 }
 
-boolean CRetroHost::UpdateExitHold(unsigned nNowTicks)
+boolean CRetroHost::IsSelectPressed(void) const
+{
+    u16 P1 = m_PadState[0] | m_AxisPadState[0] | m_KeyPadState;
+    return (P1 & (u16) (1u << RETRO_DEVICE_ID_JOYPAD_SELECT)) != 0;
+}
+
+// Returns: 0 = none, 1 = START held 2s (pause menu), 2 = SELECT held 2s (service/DIP menu)
+unsigned CRetroHost::UpdateHoldMenus(unsigned nNowTicks)
 {
     if (m_bEscapePressed)
-        return TRUE;
-
-    if (!IsStartPressed())
     {
+        m_bEscapePressed = FALSE;
+        return 1u;
+    }
+
+    boolean bStart = IsStartPressed();
+    if (!bStart)
+    {
+        m_bWaitStartRelease = FALSE;
         m_bStartHoldActive = FALSE;
         m_nStartHoldMs = 0;
-        return FALSE;
     }
-
-    if (!m_bStartHoldActive)
+    else if (!m_bWaitStartRelease)
     {
-        m_bStartHoldActive = TRUE;
-        m_nStartHoldStartTicks = nNowTicks;
-        m_nStartHoldMs = 0;
-        return FALSE;
+        if (!m_bStartHoldActive)
+        {
+            m_bStartHoldActive = TRUE;
+            m_nStartHoldStartTicks = nNowTicks;
+            m_nStartHoldMs = 0;
+        }
+        else
+        {
+            m_nStartHoldMs = (nNowTicks - m_nStartHoldStartTicks) / 1000u;
+            if (m_nStartHoldMs >= 2000u)
+            {
+                m_bStartHoldActive = FALSE;
+                m_bWaitStartRelease = TRUE;
+                return 1u;
+            }
+        }
     }
 
-    unsigned nElapsedUs = nNowTicks - m_nStartHoldStartTicks;
-    m_nStartHoldMs = nElapsedUs / 1000u;
+    boolean bSelect = IsSelectPressed();
+    if (!bSelect)
+    {
+        m_bWaitSelectRelease = FALSE;
+        m_bSelectHoldActive = FALSE;
+    }
+    else if (!m_bWaitSelectRelease)
+    {
+        if (!m_bSelectHoldActive)
+        {
+            m_bSelectHoldActive = TRUE;
+            m_nSelectHoldStartTicks = nNowTicks;
+        }
+        else if (((nNowTicks - m_nSelectHoldStartTicks) / 1000u) >= 2000u)
+        {
+            m_bSelectHoldActive = FALSE;
+            m_bWaitSelectRelease = TRUE;
+            return 2u;
+        }
+    }
 
-    return (m_nStartHoldMs >= 3000u);
+    return 0u;
+}
+
+static void OverlayDrawTextCentered(u8 *pPage, unsigned nPitch, unsigned nDstW, unsigned nDstH,
+                                    int nCX, int nY, u16 col, const char *pText, unsigned nScale)
+{
+    if (pText == 0 || pText[0] == '\0' || nScale == 0) return;
+    static CCharGenerator s_Gen;
+    unsigned nBaseW = s_Gen.GetCharWidth();
+    unsigned nBaseH = s_Gen.GetCharHeight();
+    unsigned nGlyphW = nBaseW * nScale;
+    unsigned nLen = strlen(pText);
+    int nStartX = nCX - (int) ((nLen * nGlyphW) / 2u);
+
+    for (unsigned i = 0; i < nLen; i++)
+    {
+        int nCharX = nStartX + (int) (i * nGlyphW);
+        char ch = pText[i];
+        for (unsigned py = 0; py < nBaseH; py++)
+        {
+            CCharGenerator::TPixelLine Line = s_Gen.GetPixelLine(ch, py);
+            if (Line == 0) continue;
+            int dy0 = nY + (int) (py * nScale);
+            for (unsigned px = 0; px < nBaseW; px++)
+            {
+                if (!s_Gen.GetPixel(px, Line)) continue;
+                int dx0 = nCharX + (int) (px * nScale);
+                for (unsigned sy = 0; sy < nScale; sy++)
+                {
+                    int dy = dy0 + (int) sy;
+                    if (dy < 0 || dy >= (int) nDstH) continue;
+                    u16 *pRow = (u16 *) (pPage + (unsigned) dy * nPitch);
+                    for (unsigned sx = 0; sx < nScale; sx++)
+                    {
+                        int dx = dx0 + (int) sx;
+                        if (dx >= 0 && dx < (int) nDstW)
+                            pRow[dx] = col;
+                    }
+                }
+            }
+        }
+    }
+}
+
+void CRetroHost::DrawOverlayCard(
+    u8 *pPageBase,
+    unsigned nPitchBytes,
+    unsigned nDstW,
+    unsigned nDstH,
+    const char *pTitle,
+    const char * const *ppItems,
+    unsigned nCount,
+    unsigned nSelected)
+{
+    u16 cPanel    = UILogicalToRGB565(UI_COLOR_PANEL);
+    u16 cPanelDrk = UILogicalToRGB565(UI_COLOR_PANEL_DARK);
+    u16 cAccent   = UILogicalToRGB565(UI_COLOR_ACCENT);
+    u16 cBorder   = UILogicalToRGB565(UI_COLOR_BORDER);
+    u16 cIce      = UILogicalToRGB565(UI_COLOR_AMBER);
+    u16 cText     = UILogicalToRGB565(UI_COLOR_TEXT);
+    u16 cDim      = UILogicalToRGB565(UI_COLOR_TEXT_DIM);
+    u16 cSelBot   = UILogicalToRGB565(COLOR2D(0, 114, 198));
+
+    unsigned nScale = (nDstW >= 900 && nDstH >= 520) ? 2u : 1u;
+    unsigned nRowH = (nScale >= 2u) ? 54u : 34u;
+    unsigned nGap = (nScale >= 2u) ? 12u : 8u;
+    unsigned nCardW = (nScale >= 2u) ? 460u : 300u;
+    if (nCardW > nDstW - 40u) nCardW = nDstW - 40u;
+    unsigned nTitleH = (nScale >= 2u) ? 68u : 42u;
+    unsigned nFooterH = (nScale >= 2u) ? 38u : 26u;
+    unsigned nCardH = nTitleH + 16u + nCount * nRowH + (nCount - 1u) * nGap + 16u + nFooterH;
+    unsigned nCardX = (nDstW - nCardW) / 2u;
+    unsigned nCardY = (nDstH - nCardH) / 2u;
+
+    UIRawRoundGradientV(pPageBase, nPitchBytes, nDstW, nDstH, nCardX, nCardY, nCardW, nCardH, 10u, cPanel, cPanelDrk);
+    UIRawRoundOutline(pPageBase, nPitchBytes, nDstW, nDstH, nCardX, nCardY, nCardW, nCardH, 10u, cAccent);
+
+    OverlayDrawTextCentered(
+        pPageBase, nPitchBytes, nDstW, nDstH,
+        (int) (nCardX + nCardW / 2u),
+        (int) (nCardY + (nTitleH - 16u * nScale) / 2u + 2),
+        cIce, pTitle, nScale);
+    UIRawRoundRect(pPageBase, nPitchBytes, nDstW, nDstH, nCardX + 20, nCardY + nTitleH, nCardW - 40, 2, 0u, cBorder);
+
+    unsigned nRowY = nCardY + nTitleH + 16u;
+    unsigned nPadX = 24u;
+    for (unsigned i = 0; i < nCount; i++)
+    {
+        boolean bSel = (i == nSelected);
+        if (bSel)
+        {
+            UIRawRoundGradientV(pPageBase, nPitchBytes, nDstW, nDstH, nCardX + nPadX, nRowY, nCardW - nPadX * 2, nRowH, 6u, cAccent, cSelBot);
+            if (nRowH > 12u)
+                UIRawRoundRect(pPageBase, nPitchBytes, nDstW, nDstH, nCardX + nPadX + 4, nRowY + 6, 4, nRowH - 12u, 2u, cText);
+            UIRawRoundOutline(pPageBase, nPitchBytes, nDstW, nDstH, nCardX + nPadX, nRowY, nCardW - nPadX * 2, nRowH, 6u, cIce);
+        }
+        else
+        {
+            UIRawRoundRect(pPageBase, nPitchBytes, nDstW, nDstH, nCardX + nPadX, nRowY, nCardW - nPadX * 2, nRowH, 6u, cPanelDrk);
+            UIRawRoundOutline(pPageBase, nPitchBytes, nDstW, nDstH, nCardX + nPadX, nRowY, nCardW - nPadX * 2, nRowH, 6u, cBorder);
+        }
+
+        OverlayDrawTextCentered(
+            pPageBase, nPitchBytes, nDstW, nDstH,
+            (int) (nCardX + nCardW / 2u),
+            (int) (nRowY + (nRowH - 16u * nScale) / 2u),
+            bSel ? cText : cDim, ppItems[i], nScale);
+
+        nRowY += nRowH + nGap;
+    }
+
+    OverlayDrawTextCentered(
+        pPageBase, nPitchBytes, nDstW, nDstH,
+        (int) (nCardX + nCardW / 2u),
+        (int) (nCardY + nCardH - nFooterH + (nFooterH - 16u) / 2u),
+        cDim, "A: SELECT   B: RESUME", 1u);
+}
+
+// Returns selected item index (0..2) or 0xFF if dismissed with B/ESC.
+unsigned CRetroHost::RunOverlayMenu(
+    unsigned nMenuType,
+    TRetroTickCallback pTickCallback,
+    void *pTickContext)
+{
+#ifdef ARM_ALLOW_MULTI_CORE
+    if (m_pVideoWorker != 0 && m_pVideoWorker->IsRunning())
+        m_pVideoWorker->Flush();
+#endif
+
+    CDisplay *pDisplay = (m_pGraphics != 0) ? m_pGraphics->GetDisplay() : 0;
+    CBcmFrameBuffer *pFB = (CBcmFrameBuffer *) pDisplay;
+    if (pFB == 0)
+        return 0xFFu;
+
+    u8 *pFBBase = (u8 *) (uintptr) pFB->GetBuffer();
+    unsigned nDstW = pFB->GetWidth();
+    unsigned nDstH = pFB->GetHeight();
+    unsigned nPitch = pFB->GetPitch();
+    if (pFBBase == 0 || nDstW == 0 || nDstH == 0 || nPitch == 0)
+        return 0xFFu;
+
+    // m_bFBPage points to the next back buffer, so !m_bFBPage is currently visible.
+    boolean bVisiblePage = !m_bFBPage;
+    u8 *pPageBase = pFBBase + (bVisiblePage ? (nDstH * nPitch) : 0u);
+
+    boolean bPrevMuted = (m_pAudio != 0) ? m_pAudio->IsMuted() : FALSE;
+    if (m_pAudio != 0)
+        m_pAudio->SetMuted(TRUE);
+
+    static const char *s_PauseItems[3]   = { "RESUME", "RESET", "QUIT" };
+    static const char *s_ServiceItems[3] = { "DIP SWITCHES", "SERVICE MENU", "RESUME" };
+    const char *pTitle = (nMenuType == 1u) ? "GAME PAUSED" : "SERVICE MENU";
+    const char * const *ppItems = (nMenuType == 1u) ? s_PauseItems : s_ServiceItems;
+
+    unsigned nSel = 0;
+    boolean bDirty = TRUE;
+    boolean bDone = FALSE;
+    unsigned nResult = 0xFFu;
+
+    // Snapshot currently held controls so only NEW presses act in the overlay.
+    u16 PrevDir = m_PadState[0] | m_AxisPadState[0] | m_KeyPadState;
+    boolean bPrevUp   = (PrevDir & (u16) (1u << RETRO_DEVICE_ID_JOYPAD_UP)) != 0;
+    boolean bPrevDown = (PrevDir & (u16) (1u << RETRO_DEVICE_ID_JOYPAD_DOWN)) != 0;
+    boolean bPrevConf = m_bRawConfirmDown || m_bKeyConfirmDown;
+    boolean bPrevBack = m_bRawBackDown || m_bEscapePressed;
+    m_bEscapePressed = FALSE;
+
+    while (!bDone && !m_bExitRequested)
+    {
+        if (bDirty)
+        {
+            DrawOverlayCard(pPageBase, nPitch, nDstW, nDstH, pTitle, ppItems, 3u, nSel);
+            bDirty = FALSE;
+        }
+
+        if (pTickCallback != 0)
+            pTickCallback(pTickContext);
+
+        u16 Dir = m_PadState[0] | m_AxisPadState[0] | m_KeyPadState;
+        boolean bUp   = (Dir & (u16) (1u << RETRO_DEVICE_ID_JOYPAD_UP)) != 0;
+        boolean bDown = (Dir & (u16) (1u << RETRO_DEVICE_ID_JOYPAD_DOWN)) != 0;
+        boolean bConf = m_bRawConfirmDown || m_bKeyConfirmDown;
+        boolean bBack = m_bRawBackDown || m_bEscapePressed;
+
+        if (bUp && !bPrevUp)
+        {
+            nSel = (nSel == 0u) ? 2u : (nSel - 1u);
+            bDirty = TRUE;
+        }
+        else if (bDown && !bPrevDown)
+        {
+            nSel = (nSel + 1u) % 3u;
+            bDirty = TRUE;
+        }
+        else if (bConf && !bPrevConf)
+        {
+            nResult = nSel;
+            bDone = TRUE;
+        }
+        else if (bBack && !bPrevBack)
+        {
+            nResult = 0xFFu;
+            bDone = TRUE;
+        }
+
+        bPrevUp = bUp;
+        bPrevDown = bDown;
+        bPrevConf = bConf;
+        bPrevBack = bBack;
+        m_bEscapePressed = FALSE;
+
+        if (m_pTimer != 0)
+            m_pTimer->MsDelay(8);
+    }
+
+    if (m_pAudio != 0)
+        m_pAudio->SetMuted(bPrevMuted);
+
+    // Remember whether START/SELECT are still physically held so we don't
+    // immediately re-open the overlay on resume.
+    boolean bStillStart = IsStartPressed();
+    boolean bStillSelect = IsSelectPressed();
+
+    // Clear active gameplay inputs so closing the overlay never triggers a coin/punch.
+    for (unsigned i = 0; i < RETRO_MAX_PORTS; i++)
+    {
+        m_PadState[i] = 0;
+        m_AxisPadState[i] = 0;
+    }
+    m_KeyPadState = 0;
+    m_bRawConfirmDown = FALSE;
+    m_bRawBackDown = FALSE;
+    m_bKeyConfirmDown = FALSE;
+    m_bEscapePressed = FALSE;
+    m_bWaitStartRelease = bStillStart;
+    m_bWaitSelectRelease = bStillSelect;
+    m_bNeedClearBothPages = TRUE;
+
+    return nResult;
+}
+
+boolean CRetroHost::UpdateExitHold(unsigned nNowTicks)
+{
+    (void) nNowTicks;
+    return FALSE;
 }
 
 static void SetBit(u16 *pMask, unsigned nBit, boolean bDown)
@@ -245,6 +549,9 @@ void CRetroHost::HandleInputEvent(const TInputEvent *pEvent)
             SetBit(&m_KeyPadState, RETRO_DEVICE_ID_JOYPAD_A, bDown);
             break;
         case 0x28: // Enter
+            m_bKeyConfirmDown = bDown;
+            SetBit(&m_KeyPadState, RETRO_DEVICE_ID_JOYPAD_START, bDown);
+            break;
         case 0x13: // P
             SetBit(&m_KeyPadState, RETRO_DEVICE_ID_JOYPAD_START, bDown);
             break;
@@ -340,6 +647,12 @@ void CRetroHost::HandleInputEvent(const TInputEvent *pEvent)
             bR2  = (Btn == pM[PadMapR2]);
             bSel = (Btn == pM[PadMapSelect]);
             bSta = (Btn == pM[PadMapStart]);
+        }
+
+        if (nPort == 0)
+        {
+            if (bA) m_bRawConfirmDown = bDown;
+            if (bB) m_bRawBackDown = bDown;
         }
 
         // Unified ArcadeOS standard mapping on top of mame2003-plus PAD_CLASSIC
@@ -507,6 +820,11 @@ int CRetroHost::EnvCallback(unsigned cmd, void *data)
                 if (strcmp(pVar->key, "mame2003-plus_autosave_hiscore") == 0)
                 {
                     pVar->value = "default";
+                    return 1;
+                }
+                if (strcmp(pVar->key, "mame2003-plus_input_interface") == 0)
+                {
+                    pVar->value = "simultaneous";
                     return 1;
                 }
                 if (strcmp(pVar->key, "mame2003-plus_brightness") == 0
@@ -844,7 +1162,17 @@ int16_t CRetroHost::InputStateCallback(
 {
     (void) index;
 
-    if (s_pInstance == 0 || device != RETRO_DEVICE_JOYPAD || port >= RETRO_MAX_PORTS)
+    if (s_pInstance == 0)
+        return 0;
+
+    if (device == RETRO_DEVICE_KEYBOARD)
+    {
+        if (s_pInstance->m_nInjectFramesLeft > 0 && id == s_pInstance->m_nInjectKey)
+            return 1;
+        return 0;
+    }
+
+    if (device != RETRO_DEVICE_JOYPAD || port >= RETRO_MAX_PORTS)
         return 0;
 
     if (id >= 16)
@@ -960,8 +1288,38 @@ boolean CRetroHost::RunCore(
         if (pTickCallback != 0)
             pTickCallback(pTickContext);
 
-        if (UpdateExitHold(nFrameStart))
-            break;
+        unsigned nMenuReq = UpdateHoldMenus(nFrameStart);
+        if (nMenuReq != 0u)
+        {
+            unsigned nChoice = RunOverlayMenu(nMenuReq, pTickCallback, pTickContext);
+            if (nMenuReq == 1u)
+            {
+                // Pause Menu: 0 = RESUME, 1 = RESET, 2 = QUIT
+                if (nChoice == 1u && pCore->reset != 0)
+                    pCore->reset();
+                else if (nChoice == 2u)
+                    break;
+            }
+            else if (nMenuReq == 2u)
+            {
+                // Service Menu: 0 = DIP SWITCHES (TAB), 1 = SERVICE MENU (F2), 2 = RESUME
+                if (nChoice == 0u)
+                {
+                    m_nInjectKey = RETROK_TAB;
+                    m_nInjectFramesLeft = 8u;
+                }
+                else if (nChoice == 1u)
+                {
+                    m_nInjectKey = RETROK_F2;
+                    m_nInjectFramesLeft = 8u;
+                }
+            }
+            nNextFrameTicks = m_pTimer->GetClockTicks() + nTargetFrameUs;
+            continue;
+        }
+
+        if (m_nInjectFramesLeft > 0u)
+            m_nInjectFramesLeft--;
 
         m_bFrameSubmitted = FALSE;
         m_nLastBlitUs = 0;

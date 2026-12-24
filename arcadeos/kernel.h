@@ -83,6 +83,8 @@ private:
     static void LaunchTestCoreCallback(void *pContext);
     static void LaunchGameCallback(void *pContext, unsigned nFileIndex);
     static void SettingsChangedCallback(void *pContext);
+    static void RestartSystemCallback(void *pContext);
+    static void ShutdownSystemCallback(void *pContext);
     static void RetroTickCallback(void *pContext);
 
     void LoadConfig(void);

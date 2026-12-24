@@ -318,9 +318,8 @@ void CKernel::RenderBootScreen(const char *pStatus, const char *pDetail)
     unsigned nCardX = (nW - nCardW) / 2;
     unsigned nCardY = (nH - nCardH) / 2;
 
-    UIDrawGradientV(m_Graphics, nCardX, nCardY, nCardW, nCardH, UI_COLOR_PANEL, UI_COLOR_PANEL_DARK);
-    m_Graphics.DrawRect(nCardX, nCardY, nCardW, 4, UI_COLOR_ACCENT);
-    m_Graphics.DrawRectOutline(nCardX, nCardY, nCardW, nCardH, UI_COLOR_BORDER);
+    UIDrawRoundGradientV(m_Graphics, nCardX, nCardY, nCardW, nCardH, 10u, UI_COLOR_PANEL, UI_COLOR_PANEL_DARK);
+    UIDrawRoundOutline(m_Graphics, nCardX, nCardY, nCardW, nCardH, 10u, UI_COLOR_BORDER);
 
     unsigned nTitleY = nCardY + ((nH >= 700) ? 36u : 22u);
     UIDrawTextScaled(
@@ -428,6 +427,8 @@ TShutdownMode CKernel::Run(void)
     m_Menu.SetRetroHost(&m_RetroHost);
     m_Menu.SetLaunchTestCoreCallback(LaunchTestCoreCallback, this);
     m_Menu.SetSettingsChangedCallback(SettingsChangedCallback, this);
+    m_Menu.SetRestartCallback(RestartSystemCallback, this);
+    m_Menu.SetShutdownCallback(ShutdownSystemCallback, this);
 #ifdef ARCADEOS_HAS_MAME2003PLUS
     m_Menu.SetLaunchGameCallback(LaunchGameCallback, this);
 #endif
@@ -539,6 +540,26 @@ void CKernel::SettingsChangedCallback(void *pContext)
     CKernel *pThis = (CKernel *) pContext;
     if (pThis != 0)
         pThis->SaveConfig();
+}
+
+void CKernel::RestartSystemCallback(void *pContext)
+{
+    CKernel *pThis = (CKernel *) pContext;
+    if (pThis != 0)
+    {
+        pThis->RenderBootScreen("RESTARTING...", "Please wait");
+        pThis->m_ShutdownMode = ShutdownReboot;
+    }
+}
+
+void CKernel::ShutdownSystemCallback(void *pContext)
+{
+    CKernel *pThis = (CKernel *) pContext;
+    if (pThis != 0)
+    {
+        pThis->RenderBootScreen("SHUTTING DOWN...", "Safe to turn off after LED stops");
+        pThis->m_ShutdownMode = ShutdownHalt;
+    }
 }
 
 void CKernel::LoadConfig(void)

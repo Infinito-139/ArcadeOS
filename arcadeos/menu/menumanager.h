@@ -37,6 +37,7 @@ typedef boolean (*TZipVerifyCallback)(
 typedef void (*TLaunchCoreCallback)(void *pContext);
 typedef void (*TLaunchGameCallback)(void *pContext, unsigned nFileIndex);
 typedef void (*TSettingsChangedCallback)(void *pContext);
+typedef void (*TSystemActionCallback)(void *pContext);
 
 class CMenuManager
 {
@@ -50,6 +51,8 @@ public:
     void SetLaunchTestCoreCallback(TLaunchCoreCallback pCallback, void *pContext);
     void SetLaunchGameCallback(TLaunchGameCallback pCallback, void *pContext);
     void SetSettingsChangedCallback(TSettingsChangedCallback pCallback, void *pContext);
+    void SetRestartCallback(TSystemActionCallback pCallback, void *pContext);
+    void SetShutdownCallback(TSystemActionCallback pCallback, void *pContext);
     void SetPortIsKnownGamePad(unsigned nPort, boolean bIsKnown);
 
     boolean HandleAction(TInputAction Action);
@@ -103,6 +106,10 @@ private:
     void *m_pLaunchGameContext;
     TSettingsChangedCallback m_pSettingsChanged;
     void *m_pSettingsChangedContext;
+    TSystemActionCallback m_pRestartCallback;
+    void *m_pRestartContext;
+    TSystemActionCallback m_pShutdownCallback;
+    void *m_pShutdownContext;
     CAudioManager *m_pAudio;
     CRetroHost *m_pRetroHost;
 

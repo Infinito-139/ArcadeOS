@@ -9,8 +9,8 @@
 #include "ui_palette.h"
 
 // Helpers de desenho para a interface ArcadeOS estilo Pandora Box.
-// Mantem a paleta azul MAME (#00ADEF) com fontes escaladas nitidas (1x/2x/3x)
-// escritas diretamente no framebuffer RGB565 para maxima fluidez.
+// Mantem a paleta azul MAME (#00ADEF), cantos levemente arredondados e
+// fontes escaladas nitidas (1x/2x/3x) direto no framebuffer RGB565.
 
 static inline u16 UILogicalToRGB565(T2DColor c)
 {
@@ -40,6 +40,150 @@ static inline u16 UIDrawBlendRGB565(u16 c0, u16 c1, unsigned nNum, unsigned nDen
     return (u16) ((r << 11) | (g << 5) | b);
 }
 
+// Calcula o recuo horizontal da linha 'y' dentro de um retangulo de altura 'h'
+// com cantos arredondados de raio 'r'.
+static inline unsigned UIRoundInset(unsigned y, unsigned h, unsigned r)
+{
+    if (r == 0 || h == 0)
+        return 0;
+
+    unsigned dist = 0;
+    if (y < r)
+        dist = r - 1u - y;
+    else if (y + r >= h)
+        dist = y - (h - r);
+    else
+        return 0;
+
+    // Maior 'dx' tal que dx*dx + dist*dist <= r*r (aritmética inteira exata).
+    unsigned r2 = r * r;
+    unsigned d2 = dist * dist;
+    if (d2 >= r2)
+        return r;
+    unsigned rem = r2 - d2;
+    unsigned dx = 0;
+    while ((dx + 1u) * (dx + 1u) <= rem)
+        dx++;
+    return (r > dx) ? (r - dx) : 0;
+}
+
+static inline void UIRawRoundRect(
+    u8 *pBase,
+    unsigned nPitchBytes,
+    unsigned nScreenW,
+    unsigned nScreenH,
+    unsigned nX,
+    unsigned nY,
+    unsigned nW,
+    unsigned nH,
+    unsigned nRadius,
+    u16 rawColor)
+{
+    if (pBase == 0 || nW == 0 || nH == 0 || nX >= nScreenW || nY >= nScreenH)
+        return;
+    if (nX + nW > nScreenW) nW = nScreenW - nX;
+    if (nY + nH > nScreenH) nH = nScreenH - nY;
+    if (nRadius * 2u > nW) nRadius = nW / 2u;
+    if (nRadius * 2u > nH) nRadius = nH / 2u;
+
+    for (unsigned y = 0; y < nH; y++)
+    {
+        unsigned ins = UIRoundInset(y, nH, nRadius);
+        if (ins * 2u >= nW)
+            continue;
+        u16 *pRow = (u16 *) (pBase + (nY + y) * nPitchBytes) + nX + ins;
+        unsigned nSpan = nW - ins * 2u;
+        for (unsigned x = 0; x < nSpan; x++)
+            pRow[x] = rawColor;
+    }
+}
+
+static inline void UIRawRoundGradientV(
+    u8 *pBase,
+    unsigned nPitchBytes,
+    unsigned nScreenW,
+    unsigned nScreenH,
+    unsigned nX,
+    unsigned nY,
+    unsigned nW,
+    unsigned nH,
+    unsigned nRadius,
+    u16 rawTop,
+    u16 rawBot)
+{
+    if (pBase == 0 || nW == 0 || nH == 0 || nX >= nScreenW || nY >= nScreenH)
+        return;
+    if (nX + nW > nScreenW) nW = nScreenW - nX;
+    if (nY + nH > nScreenH) nH = nScreenH - nY;
+    if (nRadius * 2u > nW) nRadius = nW / 2u;
+    if (nRadius * 2u > nH) nRadius = nH / 2u;
+
+    unsigned nDen = (nH > 1u) ? (nH - 1u) : 1u;
+    for (unsigned y = 0; y < nH; y++)
+    {
+        unsigned ins = UIRoundInset(y, nH, nRadius);
+        if (ins * 2u >= nW)
+            continue;
+        u16 col = UIDrawBlendRGB565(rawTop, rawBot, y, nDen);
+        u16 *pRow = (u16 *) (pBase + (nY + y) * nPitchBytes) + nX + ins;
+        unsigned nSpan = nW - ins * 2u;
+        for (unsigned x = 0; x < nSpan; x++)
+            pRow[x] = col;
+    }
+}
+
+static inline void UIRawRoundOutline(
+    u8 *pBase,
+    unsigned nPitchBytes,
+    unsigned nScreenW,
+    unsigned nScreenH,
+    unsigned nX,
+    unsigned nY,
+    unsigned nW,
+    unsigned nH,
+    unsigned nRadius,
+    u16 rawColor)
+{
+    if (pBase == 0 || nW == 0 || nH == 0 || nX >= nScreenW || nY >= nScreenH)
+        return;
+    if (nX + nW > nScreenW) nW = nScreenW - nX;
+    if (nY + nH > nScreenH) nH = nScreenH - nY;
+    if (nRadius * 2u > nW) nRadius = nW / 2u;
+    if (nRadius * 2u > nH) nRadius = nH / 2u;
+
+    for (unsigned y = 0; y < nH; y++)
+    {
+        unsigned ins = UIRoundInset(y, nH, nRadius);
+        if (ins * 2u >= nW)
+            continue;
+        u16 *pRow = (u16 *) (pBase + (nY + y) * nPitchBytes) + nX;
+        unsigned nLeft = ins;
+        unsigned nRight = nW - 1u - ins;
+
+        if (y == 0 || y + 1u == nH)
+        {
+            for (unsigned x = nLeft; x <= nRight; x++)
+                pRow[x] = rawColor;
+        }
+        else
+        {
+            unsigned insPrev = UIRoundInset(y - 1u, nH, nRadius);
+            unsigned insNext = UIRoundInset(y + 1u, nH, nRadius);
+            unsigned nEdgeW = insPrev;
+            if (insNext > nEdgeW) nEdgeW = insNext;
+            unsigned nEdgeSpan = (nEdgeW > ins) ? (nEdgeW - ins) : 1u;
+            unsigned nMaxLeft = nLeft + nEdgeSpan - 1u;
+            if (nMaxLeft > nRight) nMaxLeft = nRight;
+            for (unsigned x = nLeft; x <= nMaxLeft; x++)
+                pRow[x] = rawColor;
+            unsigned nMinRight = (nRight + 1u > nEdgeSpan) ? (nRight - (nEdgeSpan - 1u)) : nLeft;
+            if (nMinRight < nLeft) nMinRight = nLeft;
+            for (unsigned x = nMinRight; x <= nRight; x++)
+                pRow[x] = rawColor;
+        }
+    }
+}
+
 static inline void UIDrawGradientV(
     C2DGraphics &Graphics,
     unsigned nX,
@@ -49,34 +193,78 @@ static inline void UIDrawGradientV(
     T2DColor cTop,
     T2DColor cBot)
 {
-    if (nW == 0 || nH == 0)
-        return;
-
-    unsigned nScreenW = Graphics.GetWidth();
-    unsigned nScreenH = Graphics.GetHeight();
-    if (nX >= nScreenW || nY >= nScreenH)
-        return;
-    if (nX + nW > nScreenW) nW = nScreenW - nX;
-    if (nY + nH > nScreenH) nH = nScreenH - nY;
-
-    u16 *pBuf = (u16 *) Graphics.GetBuffer();
+    u8 *pBuf = (u8 *) Graphics.GetBuffer();
     if (pBuf == 0)
     {
         Graphics.DrawRect(nX, nY, nW, nH, cTop);
         return;
     }
+    unsigned nSW = Graphics.GetWidth();
+    UIRawRoundGradientV(pBuf, nSW * 2u, nSW, Graphics.GetHeight(),
+                        nX, nY, nW, nH, 0u,
+                        UILogicalToRGB565(cTop), UILogicalToRGB565(cBot));
+}
 
-    u16 rawTop = UILogicalToRGB565(cTop);
-    u16 rawBot = UILogicalToRGB565(cBot);
-    unsigned nDen = (nH > 1) ? (nH - 1) : 1;
-
-    for (unsigned y = 0; y < nH; y++)
+static inline void UIDrawRoundRect(
+    C2DGraphics &Graphics,
+    unsigned nX,
+    unsigned nY,
+    unsigned nW,
+    unsigned nH,
+    unsigned nRadius,
+    T2DColor Color)
+{
+    u8 *pBuf = (u8 *) Graphics.GetBuffer();
+    if (pBuf == 0)
     {
-        u16 col = UIDrawBlendRGB565(rawTop, rawBot, y, nDen);
-        u16 *pRow = pBuf + (nY + y) * nScreenW + nX;
-        for (unsigned x = 0; x < nW; x++)
-            pRow[x] = col;
+        Graphics.DrawRect(nX, nY, nW, nH, Color);
+        return;
     }
+    unsigned nSW = Graphics.GetWidth();
+    UIRawRoundRect(pBuf, nSW * 2u, nSW, Graphics.GetHeight(),
+                   nX, nY, nW, nH, nRadius, UILogicalToRGB565(Color));
+}
+
+static inline void UIDrawRoundGradientV(
+    C2DGraphics &Graphics,
+    unsigned nX,
+    unsigned nY,
+    unsigned nW,
+    unsigned nH,
+    unsigned nRadius,
+    T2DColor cTop,
+    T2DColor cBot)
+{
+    u8 *pBuf = (u8 *) Graphics.GetBuffer();
+    if (pBuf == 0)
+    {
+        Graphics.DrawRect(nX, nY, nW, nH, cTop);
+        return;
+    }
+    unsigned nSW = Graphics.GetWidth();
+    UIRawRoundGradientV(pBuf, nSW * 2u, nSW, Graphics.GetHeight(),
+                        nX, nY, nW, nH, nRadius,
+                        UILogicalToRGB565(cTop), UILogicalToRGB565(cBot));
+}
+
+static inline void UIDrawRoundOutline(
+    C2DGraphics &Graphics,
+    unsigned nX,
+    unsigned nY,
+    unsigned nW,
+    unsigned nH,
+    unsigned nRadius,
+    T2DColor Color)
+{
+    u8 *pBuf = (u8 *) Graphics.GetBuffer();
+    if (pBuf == 0)
+    {
+        Graphics.DrawRectOutline(nX, nY, nW, nH, Color);
+        return;
+    }
+    unsigned nSW = Graphics.GetWidth();
+    UIRawRoundOutline(pBuf, nSW * 2u, nSW, Graphics.GetHeight(),
+                      nX, nY, nW, nH, nRadius, UILogicalToRGB565(Color));
 }
 
 static inline void UIDrawTextScaled(
@@ -224,8 +412,9 @@ static inline void UIDrawPill(
     const char *pText,
     unsigned nScale)
 {
-    Graphics.DrawRect(nX, nY, nW, nH, BgColor);
-    Graphics.DrawRectOutline(nX, nY, nW, nH, BorderColor);
+    unsigned nR = (nH >= 18u) ? 6u : 4u;
+    UIDrawRoundRect(Graphics, nX, nY, nW, nH, nR, BgColor);
+    UIDrawRoundOutline(Graphics, nX, nY, nW, nH, nR, BorderColor);
     unsigned nTextH = 16u * nScale;
     int nTextY = (int) nY + (int) ((nH > nTextH) ? ((nH - nTextH) / 2u) : 0u);
     UIDrawTextScaled(

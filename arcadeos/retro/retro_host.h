@@ -88,6 +88,18 @@ private:
     void DrawExitBarDirect(u8 *pPageBase, unsigned nPitchBytes, unsigned nDstW);
     void ClearInputState(void);
     boolean IsStartPressed(void) const;
+    boolean IsSelectPressed(void) const;
+    unsigned UpdateHoldMenus(unsigned nNowTicks);
+    unsigned RunOverlayMenu(unsigned nMenuType, TRetroTickCallback pTickCallback, void *pTickContext);
+    void DrawOverlayCard(
+        u8 *pPageBase,
+        unsigned nPitchBytes,
+        unsigned nDstW,
+        unsigned nDstH,
+        const char *pTitle,
+        const char * const *ppItems,
+        unsigned nCount,
+        unsigned nSelected);
     boolean UpdateExitHold(unsigned nNowTicks);
 
 private:
@@ -105,6 +117,15 @@ private:
     boolean m_bStartHoldActive;
     unsigned m_nStartHoldStartTicks;
     unsigned m_nStartHoldMs;
+    boolean m_bSelectHoldActive;
+    unsigned m_nSelectHoldStartTicks;
+    boolean m_bWaitStartRelease;
+    boolean m_bWaitSelectRelease;
+    boolean m_bRawConfirmDown;
+    boolean m_bRawBackDown;
+    boolean m_bKeyConfirmDown;
+    unsigned m_nInjectKey;
+    unsigned m_nInjectFramesLeft;
     unsigned m_nLastRawButton;
     boolean m_bFrameSubmitted;
     boolean m_bFBPage;
