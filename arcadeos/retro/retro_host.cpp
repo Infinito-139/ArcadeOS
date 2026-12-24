@@ -6,7 +6,9 @@
 
 #include <circle/bcmframebuffer.h>
 #include <circle/chargenerator.h>
+#include <circle/cputhrottle.h>
 #include <circle/string.h>
+#include <circle/synchronize.h>
 #include <circle/usb/usbgamepad.h>
 #include <stdarg.h>
 #include <string.h>
@@ -34,6 +36,7 @@ CRetroHost::CRetroHost(
     m_pAudio(pAudio),
     m_pInput(pInput),
     m_pTimer(pTimer),
+    m_pFrameTimer(0),
     m_pLogger(pLogger),
     m_PixelFormat(RETRO_PIXEL_FORMAT_RGB565),
     m_bExitRequested(FALSE),
@@ -231,7 +234,9 @@ void CRetroHost::DrawOverlayCard(
     const char *pTitle,
     const char * const *ppItems,
     unsigned nCount,
-    unsigned nSelected)
+    unsigned nSelected,
+    const char *pStatusLine,
+    boolean bStatusHighlight)
 {
     u16 cPanel    = UILogicalToRGB565(UI_COLOR_PANEL);
     u16 cPanelDrk = UILogicalToRGB565(UI_COLOR_PANEL_DARK);
@@ -248,8 +253,9 @@ void CRetroHost::DrawOverlayCard(
     unsigned nCardW = (nScale >= 2u) ? 460u : 300u;
     if (nCardW > nDstW - 40u) nCardW = nDstW - 40u;
     unsigned nTitleH = (nScale >= 2u) ? 68u : 42u;
+    unsigned nStatusH = (pStatusLine != 0 && pStatusLine[0] != '\0') ? 22u : 0u;
     unsigned nFooterH = (nScale >= 2u) ? 38u : 26u;
-    unsigned nCardH = nTitleH + 16u + nCount * nRowH + (nCount - 1u) * nGap + 16u + nFooterH;
+    unsigned nCardH = nTitleH + 16u + nCount * nRowH + (nCount - 1u) * nGap + 16u + nStatusH + nFooterH;
     unsigned nCardX = (nDstW - nCardW) / 2u;
     unsigned nCardY = (nDstH - nCardH) / 2u;
 
@@ -288,6 +294,15 @@ void CRetroHost::DrawOverlayCard(
             bSel ? cText : cDim, ppItems[i], nScale);
 
         nRowY += nRowH + nGap;
+    }
+
+    if (pStatusLine != 0 && pStatusLine[0] != '\0')
+    {
+        OverlayDrawTextCentered(
+            pPageBase, nPitchBytes, nDstW, nDstH,
+            (int) (nCardX + nCardW / 2u),
+            (int) (nCardY + nCardH - nFooterH - nStatusH + 2u),
+            bStatusHighlight ? cIce : cDim, pStatusLine, 1u);
     }
 
     OverlayDrawTextCentered(
@@ -333,6 +348,25 @@ unsigned CRetroHost::RunOverlayMenu(
     const char *pTitle = (nMenuType == 1u) ? "GAME PAUSED" : "SERVICE MENU";
     const char * const *ppItems = (nMenuType == 1u) ? s_PauseItems : s_ServiceItems;
 
+    char StatusBuf[48];
+    const char *pStatusLine = 0;
+    boolean bStatusHighlight = FALSE;
+    if (nMenuType == 1u)
+    {
+        CCPUThrottle *pCPU = CCPUThrottle::Get();
+        if (pCPU != 0)
+        {
+            unsigned nTemp = pCPU->GetTemperature();
+            unsigned nMHz = pCPU->GetClockRate() / 1000000u;
+            CString Str;
+            Str.Format("%uC   %u MHz", nTemp, nMHz);
+            strncpy(StatusBuf, (const char *) Str, sizeof(StatusBuf) - 1);
+            StatusBuf[sizeof(StatusBuf) - 1] = '\0';
+            pStatusLine = StatusBuf;
+            bStatusHighlight = (nTemp >= 75u) || (nMHz > 0u && nMHz < 1100u);
+        }
+    }
+
     unsigned nSel = 0;
     boolean bDirty = TRUE;
     boolean bDone = FALSE;
@@ -350,7 +384,7 @@ unsigned CRetroHost::RunOverlayMenu(
     {
         if (bDirty)
         {
-            DrawOverlayCard(pPageBase, nPitch, nDstW, nDstH, pTitle, ppItems, 3u, nSel);
+            DrawOverlayCard(pPageBase, nPitch, nDstW, nDstH, pTitle, ppItems, 3u, nSel, pStatusLine, bStatusHighlight);
             bDirty = FALSE;
         }
 
@@ -486,6 +520,49 @@ void CRetroHost::ResetPadMaps(void)
 {
     for (unsigned p = 0; p < RETRO_MAX_PORTS; p++)
         CConfigManager::SetDefaultPadMap(m_PadMap[p]);
+}
+
+void CRetroHost::SetFrameTimer(CUserTimer *pFrameTimer)
+{
+    m_pFrameTimer = pFrameTimer;
+}
+
+void CRetroHost::SleepUntilUs(unsigned nTargetTicks)
+{
+    if (m_pTimer == 0)
+        return;
+
+    if (m_pFrameTimer != 0)
+    {
+        boolean bArmed = FALSE;
+        while (TRUE)
+        {
+            EnterCritical();
+            int nRem = (int) (nTargetTicks - m_pTimer->GetClockTicks());
+            if (nRem <= 250)
+            {
+                LeaveCritical();
+                break;
+            }
+
+            unsigned nSleepUs = (unsigned) nRem - 150u;
+            if (nSleepUs > 50000u)
+                nSleepUs = 50000u;
+
+            m_pFrameTimer->Start(nSleepUs);
+            bArmed = TRUE;
+            // On ARMv7, WFI wakes on any pending IRQ even while IRQs are masked.
+            asm volatile ("wfi" ::: "memory");
+            LeaveCritical();
+        }
+
+        if (bArmed)
+            m_pFrameTimer->Start(3600u * USER_CLOCKHZ);
+    }
+
+    int nFine = (int) (nTargetTicks - m_pTimer->GetClockTicks());
+    if (nFine > 0 && nFine <= 2000)
+        m_pTimer->SimpleusDelay((unsigned) nFine);
 }
 
 #ifdef ARM_ALLOW_MULTI_CORE
@@ -1342,7 +1419,7 @@ boolean CRetroHost::RunCore(
         if (nWaitUs > 0 && nWaitUs <= (int) (nTargetFrameUs * 2u))
         {
             nWaitNow = (unsigned) nWaitUs;
-            m_pTimer->SimpleusDelay((unsigned) nWaitUs);
+            SleepUntilUs(nNextFrameTicks);
             nNextFrameTicks += nTargetFrameUs;
         }
         else

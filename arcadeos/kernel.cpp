@@ -211,6 +211,7 @@ CKernel::CKernel(void)
 :
     m_Graphics(m_Options.GetWidth(), m_Options.GetHeight(), TRUE),
     m_Timer(&m_Interrupt),
+    m_FrameTimer(&m_Interrupt, FrameTimerHandler, this),
     m_Logger(m_Options.GetLogLevel(), &m_Timer),
     m_CPUThrottle(CPUSpeedMaximum),
 #ifdef ARM_ALLOW_MULTI_CORE
@@ -223,6 +224,8 @@ CKernel::CKernel(void)
     m_RetroHost(&m_Graphics, &m_Audio, &m_InputManager, &m_Timer, &m_Logger),
     m_nDiagnosticCount(0),
     m_nLastDroppedEvents(0),
+    m_nLastThermalTicks(0),
+    m_bThermalThrottled(FALSE),
     m_bZipInspected(FALSE),
     m_bSDMounted(FALSE),
     m_nValidZipFiles(0),
@@ -274,6 +277,12 @@ boolean CKernel::Initialize(void)
 
     if (bOK)
         bOK = m_Timer.Initialize();
+
+    if (bOK)
+    {
+        if (m_FrameTimer.Initialize())
+            m_RetroHost.SetFrameTimer(&m_FrameTimer);
+    }
 
 #ifdef ARM_ALLOW_MULTI_CORE
     if (bOK)
@@ -518,7 +527,49 @@ void CKernel::PollUSBDevices(void)
     if (m_pKeyboard != 0)
         m_pKeyboard->UpdateLEDs();
 
-    m_CPUThrottle.Update();
+    UpdateThermalPolicy();
+}
+
+void CKernel::FrameTimerHandler(CUserTimer *pUserTimer, void *pParam)
+{
+    (void) pParam;
+    if (pUserTimer != 0)
+        pUserTimer->Start(3600u * USER_CLOCKHZ);
+}
+
+void CKernel::UpdateThermalPolicy(void)
+{
+    // If the user explicitly set socmaxtemp= in cmdline.txt, delegate to Circle.
+    if (m_Options.GetSoCMaxTemp() != 60u)
+    {
+        m_CPUThrottle.Update();
+        return;
+    }
+
+    // Circle defaults to 60C, which halves the RPi 3B clock (1200 -> 600 MHz)
+    // prematurely in warm climates. Use 75C/72C hysteresis instead, still
+    // safely below the firmware's 80C/85C hardware throttle points.
+    unsigned nNow = m_Timer.GetClockTicks();
+    if (nNow - m_nLastThermalTicks < 4u * CLOCKHZ)
+        return;
+    m_nLastThermalTicks = nNow;
+
+    unsigned nTemp = m_CPUThrottle.GetTemperature();
+    if (nTemp == 0)
+        return;
+
+    if (nTemp >= 75u && !m_bThermalThrottled)
+    {
+        m_CPUThrottle.SetSpeed(CPUSpeedLow, FALSE);
+        m_bThermalThrottled = TRUE;
+        m_Logger.Write(FromKernel, LogWarning, "Thermal limit: %uC -> lowering clock", nTemp);
+    }
+    else if (nTemp <= 72u && m_bThermalThrottled)
+    {
+        m_CPUThrottle.SetSpeed(CPUSpeedMaximum, FALSE);
+        m_bThermalThrottled = FALSE;
+        m_Logger.Write(FromKernel, LogNotice, "Thermal ok: %uC -> restoring max clock", nTemp);
+    }
 }
 
 void CKernel::LaunchTestCoreCallback(void *pContext)

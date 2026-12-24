@@ -4,6 +4,7 @@
 #include <circle/2dgraphics.h>
 #include <circle/logger.h>
 #include <circle/timer.h>
+#include <circle/usertimer.h>
 #include <circle/types.h>
 #include <circle/usb/usbhcidevice.h>
 
@@ -63,6 +64,8 @@ public:
     const unsigned *GetPadMap(unsigned nPort) const;
     void ResetPadMaps(void);
 
+    void SetFrameTimer(CUserTimer *pFrameTimer);
+
 #ifdef ARM_ALLOW_MULTI_CORE
     void SetVideoWorker(CVideoWorker *pWorker);
 #endif
@@ -99,7 +102,10 @@ private:
         const char *pTitle,
         const char * const *ppItems,
         unsigned nCount,
-        unsigned nSelected);
+        unsigned nSelected,
+        const char *pStatusLine = 0,
+        boolean bStatusHighlight = FALSE);
+    void SleepUntilUs(unsigned nTargetTicks);
     boolean UpdateExitHold(unsigned nNowTicks);
 
 private:
@@ -107,6 +113,7 @@ private:
     CAudioManager *m_pAudio;
     CInputManager *m_pInput;
     CTimer *m_pTimer;
+    CUserTimer *m_pFrameTimer;
     CLogger *m_pLogger;
 
     enum retro_pixel_format m_PixelFormat;

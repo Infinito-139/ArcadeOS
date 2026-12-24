@@ -10,6 +10,7 @@
 #include <circle/exceptionhandler.h>
 #include <circle/interrupt.h>
 #include <circle/timer.h>
+#include <circle/usertimer.h>
 #include <circle/logger.h>
 #include <circle/nulldevice.h>
 #include <circle/usb/usbhcidevice.h>
@@ -86,7 +87,9 @@ private:
     static void RestartSystemCallback(void *pContext);
     static void ShutdownSystemCallback(void *pContext);
     static void RetroTickCallback(void *pContext);
+    static void FrameTimerHandler(CUserTimer *pUserTimer, void *pParam);
 
+    void UpdateThermalPolicy(void);
     void LoadConfig(void);
     void SaveConfig(void);
 
@@ -118,6 +121,7 @@ private:
     CExceptionHandler m_ExceptionHandler;
     CInterruptSystem m_Interrupt;
     CTimer m_Timer;
+    CUserTimer m_FrameTimer;
     CLogger m_Logger;
     CCPUThrottle m_CPUThrottle;
 #ifdef ARM_ALLOW_MULTI_CORE
@@ -141,6 +145,8 @@ private:
     TDiagnosticLine m_DiagnosticLines[5];
     unsigned m_nDiagnosticCount;
     unsigned m_nLastDroppedEvents;
+    unsigned m_nLastThermalTicks;
+    boolean m_bThermalThrottled;
     boolean m_bZipInspected;
     boolean m_bSDMounted;
     unsigned m_nValidZipFiles;
