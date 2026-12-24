@@ -121,6 +121,7 @@ void     retro_reset(void);
 void     retro_run(void);
 int      retro_load_game(const struct retro_game_info *game);
 void     retro_unload_game(void);
+void     retro_set_controller_port_device(unsigned port, unsigned device);
 }
 
 static const retro_core_api s_Mame2003PlusAPI =
@@ -139,7 +140,8 @@ static const retro_core_api s_Mame2003PlusAPI =
     retro_reset,
     retro_run,
     retro_load_game,
-    retro_unload_game
+    retro_unload_game,
+    retro_set_controller_port_device
 };
 
 const retro_core_api *GetMame2003PlusCoreAPI(void)

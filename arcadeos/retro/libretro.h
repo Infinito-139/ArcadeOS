@@ -15,6 +15,7 @@ extern "C" {
 
 #define RETRO_DEVICE_NONE         0
 #define RETRO_DEVICE_JOYPAD       1
+#define RETRO_DEVICE_SUBCLASS(base, id) ((((id) + 1u) << 8) | (base))
 
 #define RETRO_DEVICE_ID_JOYPAD_B      0
 #define RETRO_DEVICE_ID_JOYPAD_Y      1
@@ -139,6 +140,7 @@ struct retro_core_api
     void (*run)(void);
     int  (*load_game)(const struct retro_game_info *game);
     void (*unload_game)(void);
+    void (*set_controller_port_device)(unsigned port, unsigned device);
 };
 
 #ifdef __cplusplus

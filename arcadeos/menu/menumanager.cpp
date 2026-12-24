@@ -1,4 +1,5 @@
 #include "menumanager.h"
+#include "../metadata/gamedb.h"
 #include "../video/ui_palette.h"
 
 #include <string.h>
@@ -8,7 +9,7 @@ static const unsigned CHAR_H = 16;
 
 CMenuManager::CMenuManager(void)
 :
-    m_Page(MenuPageMain),
+    m_Page(MenuPageGames),
     m_Selection(0),
     m_GameSelection(0),
     m_EntrySelection(0),
@@ -26,9 +27,18 @@ CMenuManager::CMenuManager(void)
     m_pAudio(0),
     m_pRetroHost(0),
     m_bHasVerifyResult(FALSE),
-    m_nVerifyFileIndex(0)
+    m_nVerifyFileIndex(0),
+    m_bRemapping(FALSE),
+    m_nRemapPort(0),
+    m_nRemapStep(0),
+    m_pSettingsMsg(0)
 {
     memset(&m_VerifyResult, 0, sizeof(m_VerifyResult));
+    memset(m_TempRemap, 0, sizeof(m_TempRemap));
+    for (unsigned i = 0; i < ZIP_INVENTORY_MAX_FILES; i++)
+        m_SortedOrder[i] = i;
+    for (unsigned i = 0; i < INPUT_MAX_GAMEPADS; i++)
+        m_bPortKnownGamePad[i] = FALSE;
 }
 
 void CMenuManager::SetZipInventory(const TZipInventory *pInventory)
@@ -37,6 +47,75 @@ void CMenuManager::SetZipInventory(const TZipInventory *pInventory)
     m_GameSelection = 0;
     m_EntrySelection = 0;
     m_bHasVerifyResult = FALSE;
+    RebuildSortedOrder();
+}
+
+int CMenuManager::CompareStringsNoCase(const char *a, const char *b)
+{
+    if (a == 0) a = "";
+    if (b == 0) b = "";
+
+    while (*a != '\0' && *b != '\0')
+    {
+        unsigned char ca = (unsigned char) *a;
+        unsigned char cb = (unsigned char) *b;
+        if (ca >= 'A' && ca <= 'Z') ca = (unsigned char) (ca + ('a' - 'A'));
+        if (cb >= 'A' && cb <= 'Z') cb = (unsigned char) (cb + ('a' - 'A'));
+        if (ca != cb)
+            return (int) ca - (int) cb;
+        a++;
+        b++;
+    }
+
+    return (int) (unsigned char) *a - (int) (unsigned char) *b;
+}
+
+void CMenuManager::RebuildSortedOrder(void)
+{
+    unsigned nCount = GetGameListCount();
+    if (nCount > ZIP_INVENTORY_MAX_FILES)
+        nCount = ZIP_INVENTORY_MAX_FILES;
+
+    for (unsigned i = 0; i < nCount; i++)
+        m_SortedOrder[i] = i;
+
+    char FallbackA[64];
+    char FallbackB[64];
+
+    // Insertion sort by display title (case-insensitive)
+    for (unsigned i = 1; i < nCount; i++)
+    {
+        unsigned nKeyIdx = m_SortedOrder[i];
+        const char *pKeyTitle = CGameDB::GetDisplayTitle(
+            m_pInventory->Files[nKeyIdx].Path,
+            FallbackA,
+            sizeof(FallbackA));
+
+        unsigned j = i;
+        while (j > 0)
+        {
+            unsigned nPrevIdx = m_SortedOrder[j - 1];
+            const char *pPrevTitle = CGameDB::GetDisplayTitle(
+                m_pInventory->Files[nPrevIdx].Path,
+                FallbackB,
+                sizeof(FallbackB));
+
+            if (CompareStringsNoCase(pPrevTitle, pKeyTitle) <= 0)
+                break;
+
+            m_SortedOrder[j] = nPrevIdx;
+            j--;
+        }
+        m_SortedOrder[j] = nKeyIdx;
+    }
+}
+
+unsigned CMenuManager::GetSelectedFileIndex(void) const
+{
+    unsigned nCount = GetGameListCount();
+    if (nCount == 0 || m_GameSelection >= nCount)
+        return ZIP_INVENTORY_MAX_FILES;
+    return m_SortedOrder[m_GameSelection];
 }
 
 void CMenuManager::SetZipVerifyCallback(
@@ -79,6 +158,12 @@ void CMenuManager::SetSettingsChangedCallback(
 {
     m_pSettingsChanged = pCallback;
     m_pSettingsChangedContext = pContext;
+}
+
+void CMenuManager::SetPortIsKnownGamePad(unsigned nPort, boolean bIsKnown)
+{
+    if (nPort < INPUT_MAX_GAMEPADS)
+        m_bPortKnownGamePad[nPort] = bIsKnown;
 }
 
 unsigned CMenuManager::GetGameListCount(void) const
@@ -256,18 +341,18 @@ void CMenuManager::MoveSelection(int nDirection)
     if (m_Page == MenuPageMain)
     {
         if (nDirection < 0)
-            m_Selection = (m_Selection == 0) ? 3 : m_Selection - 1;
+            m_Selection = (m_Selection == 0) ? 1 : m_Selection - 1;
         else
-            m_Selection = (m_Selection == 3) ? 0 : m_Selection + 1;
+            m_Selection = (m_Selection == 1) ? 0 : m_Selection + 1;
         return;
     }
 
     if (m_Page == MenuPageSettings)
     {
         if (nDirection < 0)
-            m_SettingsSelection = (m_SettingsSelection == 0) ? 4 : m_SettingsSelection - 1;
+            m_SettingsSelection = (m_SettingsSelection == 0) ? 5 : m_SettingsSelection - 1;
         else
-            m_SettingsSelection = (m_SettingsSelection == 4) ? 0 : m_SettingsSelection + 1;
+            m_SettingsSelection = (m_SettingsSelection == 5) ? 0 : m_SettingsSelection + 1;
         return;
     }
 
@@ -286,7 +371,7 @@ void CMenuManager::MoveSelection(int nDirection)
 
     if (m_Page == MenuPageGameDetails)
     {
-        unsigned nCount = GetGameEntriesCount(m_GameSelection);
+        unsigned nCount = GetGameEntriesCount(GetSelectedFileIndex());
         if (nCount == 0)
             return;
 
@@ -323,7 +408,7 @@ void CMenuManager::ChangePage(int nDirection)
 
     if (m_Page == MenuPageGameDetails)
     {
-        unsigned nCount = GetGameEntriesCount(m_GameSelection);
+        unsigned nCount = GetGameEntriesCount(GetSelectedFileIndex());
         if (nCount == 0)
             return;
 
@@ -344,22 +429,20 @@ void CMenuManager::ToggleSetting(void)
         TAudioOutput Next = (m_pAudio->GetOutput() == AudioOutputHDMI)
             ? AudioOutputPWM : AudioOutputHDMI;
         m_pAudio->SetOutput(Next);
+        m_pSettingsMsg = "Saida de audio salva em SD:/arcadeos.cfg";
         bChanged = TRUE;
     }
     else if (m_SettingsSelection == 1 && m_pAudio != 0)
     {
         m_pAudio->SetMuted(!m_pAudio->IsMuted());
+        m_pSettingsMsg = "Estado do som salvo em SD:/arcadeos.cfg";
         bChanged = TRUE;
     }
-    else if (m_SettingsSelection == 3 && m_pRetroHost != 0)
-    {
-        m_pRetroHost->SetSwapRB(!m_pRetroHost->GetSwapRB());
-        bChanged = TRUE;
-    }
-    else if (m_SettingsSelection == 4 && m_pRetroHost != 0)
+    else if (m_SettingsSelection == 2 && m_pRetroHost != 0)
     {
         unsigned nNext = ((unsigned) m_pRetroHost->GetVideoFilter() + 1u) % VideoFilterCount;
         m_pRetroHost->SetVideoFilter((TVideoFilter) nNext);
+        m_pSettingsMsg = "Filtro de video salvo em SD:/arcadeos.cfg";
         bChanged = TRUE;
     }
 
@@ -374,37 +457,52 @@ void CMenuManager::ConfirmSelection(void)
         switch (m_Selection)
         {
         case 0: m_Page = MenuPageGames; break;
-        case 1:
-            if (m_pLaunchTestCore != 0)
-                m_pLaunchTestCore(m_pLaunchContext);
-            break;
-        case 2: m_Page = MenuPageSettings; break;
-        case 3: m_Page = MenuPageAbout; break;
+        case 1: m_Page = MenuPageSettings; break;
         }
         return;
     }
 
     if (m_Page == MenuPageSettings)
     {
-        if (m_SettingsSelection == 2)
+        if (m_SettingsSelection == 3)
         {
-            if (m_pAudio != 0)
-                m_pAudio->TriggerTestTone();
+            m_bRemapping = TRUE;
+            m_nRemapPort = 0;
+            m_nRemapStep = 0;
+            memset(m_TempRemap, 0, sizeof(m_TempRemap));
+            m_pSettingsMsg = 0;
+            return;
         }
-        else
+        if (m_SettingsSelection == 4)
         {
-            ToggleSetting();
+            m_bRemapping = TRUE;
+            m_nRemapPort = 1;
+            m_nRemapStep = 0;
+            memset(m_TempRemap, 0, sizeof(m_TempRemap));
+            m_pSettingsMsg = 0;
+            return;
         }
+        if (m_SettingsSelection == 5 && m_pRetroHost != 0)
+        {
+            m_pRetroHost->ResetPadMaps();
+            m_pSettingsMsg = "Controles restaurados para o padrao";
+            if (m_pSettingsChanged != 0)
+                m_pSettingsChanged(m_pSettingsChangedContext);
+            return;
+        }
+
+        ToggleSetting();
         return;
     }
 
     if (m_Page == MenuPageGames)
     {
-        if (GetGameListCount() > 0 && m_GameSelection < GetGameListCount())
+        unsigned nFileIndex = GetSelectedFileIndex();
+        if (nFileIndex < GetGameListCount())
         {
             if (m_pLaunchGame != 0)
             {
-                m_pLaunchGame(m_pLaunchGameContext, m_GameSelection);
+                m_pLaunchGame(m_pLaunchGameContext, nFileIndex);
             }
             else
             {
@@ -418,27 +516,61 @@ void CMenuManager::ConfirmSelection(void)
 
     if (m_Page == MenuPageGameDetails && m_pVerifyCallback != 0)
     {
+        unsigned nFileIndex = GetSelectedFileIndex();
         memset(&m_VerifyResult, 0, sizeof(m_VerifyResult));
-        m_nVerifyFileIndex = m_GameSelection;
+        m_nVerifyFileIndex = nFileIndex;
         m_bHasVerifyResult = m_pVerifyCallback(
             m_pVerifyContext,
-            m_GameSelection,
+            nFileIndex,
             &m_VerifyResult);
     }
 }
 
 void CMenuManager::GoBack(void)
 {
-    if (m_Page == MenuPageGameDetails)
+    if (m_Page == MenuPageGameDetails || m_Page == MenuPageSettings)
     {
+        m_pSettingsMsg = 0;
         m_Page = MenuPageGames;
         return;
     }
+}
 
-    if (m_Page != MenuPageMain)
+boolean CMenuManager::IsRemapping(void) const
+{
+    return m_bRemapping;
+}
+
+boolean CMenuManager::HandleRemapEvent(const TInputEvent *pEvent)
+{
+    if (!m_bRemapping || pEvent == 0)
+        return FALSE;
+
+    // ESC cancels remapping cleanly.
+    if (pEvent->type == InputKeyDown && pEvent->code == 0x29)
     {
-        m_Page = MenuPageMain;
+        m_bRemapping = FALSE;
+        m_pSettingsMsg = "Remapeamento cancelado";
+        return TRUE;
     }
+
+    if (pEvent->type != InputButtonDown || pEvent->code == 0)
+        return FALSE;
+
+    m_TempRemap[m_nRemapStep++] = pEvent->code;
+    if (m_nRemapStep >= ARCADE_PAD_MAP_COUNT)
+    {
+        m_bRemapping = FALSE;
+        if (m_pRetroHost != 0)
+            m_pRetroHost->SetPadMap(m_nRemapPort, m_TempRemap);
+        m_pSettingsMsg = (m_nRemapPort == 0)
+            ? "Controle P1 salvo em SD:/arcadeos.cfg"
+            : "Controle P2 salvo em SD:/arcadeos.cfg";
+        if (m_pSettingsChanged != 0)
+            m_pSettingsChanged(m_pSettingsChangedContext);
+    }
+
+    return TRUE;
 }
 
 boolean CMenuManager::HandleAction(TInputAction Action)
@@ -491,6 +623,14 @@ boolean CMenuManager::HandleAction(TInputAction Action)
         return FALSE;
 
     case InputActionSelect:
+        if (m_Page == MenuPageGames)
+        {
+            m_pSettingsMsg = 0;
+            m_Page = MenuPageSettings;
+            return TRUE;
+        }
+        return FALSE;
+
     case InputActionStart:
         if (m_Page == MenuPageGames && GetGameListCount() > 0 && m_GameSelection < GetGameListCount())
         {
@@ -502,7 +642,7 @@ boolean CMenuManager::HandleAction(TInputAction Action)
         return FALSE;
 
     case InputActionBack:
-        if (m_Page != MenuPageMain)
+        if (m_Page != MenuPageGames)
         {
             GoBack();
             return TRUE;
@@ -514,9 +654,14 @@ boolean CMenuManager::HandleAction(TInputAction Action)
     }
 }
 
-boolean CMenuManager::HandleEvent(const TInputEvent *pEvent)
+boolean CMenuManager::HandleEvent(const TInputEvent *pEvent, const CInputManager *pInputManager)
 {
-    TInputAction Action = m_ActionMapper.MapEvent(pEvent);
+    boolean bIsKnown = FALSE;
+    if (pEvent != 0 && pEvent->device >= 1 && pEvent->device <= INPUT_MAX_GAMEPADS)
+        bIsKnown = m_bPortKnownGamePad[pEvent->device - 1];
+
+    const unsigned *pCustomMap = (m_pRetroHost != 0) ? m_pRetroHost->GetPadMap(0) : 0;
+    TInputAction Action = m_ActionMapper.MapEvent(pEvent, pInputManager, bIsKnown, pCustomMap);
     return HandleAction(Action);
 }
 
@@ -557,23 +702,19 @@ void CMenuManager::RenderMainPage(
     unsigned nW,
     unsigned nH)
 {
-    static const char *Items[4] =
+    static const char *Items[2] =
     {
         "JOGOS",
-        "TESTE LIBRETRO (60Hz)",
-        "CONFIGURACOES",
-        "SOBRE"
+        "CONFIGURACOES"
     };
-    static const char *Hints[4] =
+    static const char *Hints[2] =
     {
-        "Navegar ROMs ZIP e validar CRC-32 / DEFLATE",
-        "Executar core interativo Pong via ABI libretro",
-        "Saida de audio (HDMI / PWM), mudo e teste sonoro",
-        "Informacoes do sistema e target mame2003-plus"
+        "Selecionar e iniciar jogos da biblioteca MAME",
+        "Saida de audio (HDMI / PWM), mudo e filtro de video"
     };
 
     unsigned nRowY = nY + 36;
-    for (unsigned i = 0; i < 4; i++)
+    for (unsigned i = 0; i < 2; i++)
     {
         boolean bSelected = (i == m_Selection);
         if (bSelected)
@@ -649,12 +790,37 @@ void CMenuManager::RenderGamesPage(
         if (nEnd > nCount)
             nEnd = nCount;
 
-        unsigned nMaxNameChars = (nW > 220) ? ((nW - 220) / CHAR_W) : 16;
+        unsigned nPlayersX = nW - 18;
+        unsigned nYearX = nW - 60;
+        unsigned nMfgX = nW - 110;
+        unsigned nMfgMaxChars = (nW >= 900) ? 26u : 14u;
+        unsigned nRightReserved = (nW >= 900) ? 344u : 244u;
+        unsigned nMaxNameChars = (nW > nRightReserved) ? ((nW - nRightReserved) / CHAR_W) : 16u;
+
+        // Column headers (below panel title bar)
+        Graphics.DrawText(nX + 18, nContentTop, UI_COLOR_ACCENT, "JOGO");
+        Graphics.DrawText(nX + nMfgX, nContentTop, UI_COLOR_ACCENT, "FABRICANTE", C2DGraphics::AlignRight);
+        Graphics.DrawText(nX + nYearX, nContentTop, UI_COLOR_ACCENT, "ANO", C2DGraphics::AlignRight);
+        Graphics.DrawText(nX + nPlayersX, nContentTop, UI_COLOR_ACCENT, "JOG", C2DGraphics::AlignRight);
+
+        unsigned nListTop = nContentTop + 20;
+        unsigned nListAvail = (nFooterY > nListTop + 4) ? (nFooterY - nListTop - 4) : 60;
+        nVisible = nListAvail / nRowH;
+        if (nVisible < 3)
+            nVisible = 3;
+        m_LastVisibleRows = nVisible;
+
+        nPage = m_GameSelection / nVisible;
+        nStart = nPage * nVisible;
+        nEnd = nStart + nVisible;
+        if (nEnd > nCount)
+            nEnd = nCount;
 
         for (unsigned i = nStart; i < nEnd; i++)
         {
-            const TZipFileRecord *pFile = &m_pInventory->Files[i];
-            unsigned nRowY = nContentTop + (i - nStart) * nRowH;
+            unsigned nFileIndex = m_SortedOrder[i];
+            const TZipFileRecord *pFile = &m_pInventory->Files[nFileIndex];
+            unsigned nRowY = nListTop + (i - nStart) * nRowH;
             boolean bSelected = (i == m_GameSelection);
 
             if (bSelected)
@@ -663,32 +829,68 @@ void CMenuManager::RenderGamesPage(
                 Graphics.DrawRect(nX + 8, nRowY, 3, nRowH - 1, UI_COLOR_ACCENT);
             }
 
+            TGameMetadata Meta;
+            boolean bHasMeta = CGameDB::Lookup(pFile->Path, &Meta);
+
+            char FallbackBuf[64];
+            const char *pTitle = (bHasMeta && Meta.pTitle != 0 && Meta.pTitle[0] != '\0')
+                ? Meta.pTitle
+                : CGameDB::GetDisplayTitle(pFile->Path, FallbackBuf, sizeof(FallbackBuf));
+
             char NameBuf[128];
-            FormatTruncated(NameBuf, sizeof(NameBuf), GetBaseName(pFile->Path), nMaxNameChars);
+            FormatTruncated(NameBuf, sizeof(NameBuf), pTitle, nMaxNameChars);
             Graphics.DrawText(
                 nX + 18,
                 nRowY + 2,
                 bSelected ? UI_COLOR_TEXT : UI_COLOR_TEXT_DIM,
                 NameBuf);
 
-            char CountBuf[24];
-            CountBuf[0] = '\0';
-            AppendUnsigned(CountBuf, sizeof(CountBuf), pFile->nEntryCount);
-            AppendText(CountBuf, sizeof(CountBuf), " arq");
+            // Fabricante
+            char MfgBuf[40];
+            FormatTruncated(
+                MfgBuf,
+                sizeof(MfgBuf),
+                (bHasMeta && Meta.pManufacturer != 0 && Meta.pManufacturer[0] != '\0')
+                    ? Meta.pManufacturer : "-",
+                nMfgMaxChars);
             Graphics.DrawText(
-                nX + nW - 96,
+                nX + nMfgX,
                 nRowY + 2,
-                UI_COLOR_TEXT_DIM,
-                CountBuf,
+                bSelected ? UI_COLOR_TEXT : UI_COLOR_TEXT_DIM,
+                MfgBuf,
                 C2DGraphics::AlignRight);
 
-            T2DColor BadgeColor = UI_COLOR_TEXT_DIM;
-            const char *pBadge = GetZipMethodBadge(i, &BadgeColor);
+            // Ano
+            char YearBuf[12];
+            YearBuf[0] = '\0';
+            if (bHasMeta && Meta.nYear > 0)
+                AppendUnsigned(YearBuf, sizeof(YearBuf), Meta.nYear);
+            else
+                AppendText(YearBuf, sizeof(YearBuf), "-");
             Graphics.DrawText(
-                nX + nW - 14,
+                nX + nYearX,
                 nRowY + 2,
-                BadgeColor,
-                pBadge,
+                bSelected ? UI_COLOR_AMBER : UI_COLOR_TEXT_DIM,
+                YearBuf,
+                C2DGraphics::AlignRight);
+
+            // Numero de jogadores
+            char PlayersBuf[12];
+            PlayersBuf[0] = '\0';
+            if (bHasMeta && Meta.nPlayers > 0)
+            {
+                AppendUnsigned(PlayersBuf, sizeof(PlayersBuf), Meta.nPlayers);
+                AppendText(PlayersBuf, sizeof(PlayersBuf), "P");
+            }
+            else
+            {
+                AppendText(PlayersBuf, sizeof(PlayersBuf), "-");
+            }
+            Graphics.DrawText(
+                nX + nPlayersX,
+                nRowY + 2,
+                bSelected ? UI_COLOR_ACCENT : UI_COLOR_TEXT_DIM,
+                PlayersBuf,
                 C2DGraphics::AlignRight);
         }
 
@@ -713,9 +915,7 @@ void CMenuManager::RenderGamesPage(
         nX + 14,
         nFooterY,
         UI_COLOR_TEXT_DIM,
-        (m_pLaunchGame != 0)
-            ? "ENTER/A: JOGAR   SEL/START: DETALHES   ESQ/DIR: PAGINA   ESC/B: VOLTAR"
-            : "CIMA/BAIXO: ITEM   ESQ/DIR: PAGINA   ENTER/A: DETALHES   ESC/B: VOLTAR");
+        "A/ENTER: JOGAR   SELECT: CONFIGURACOES   START: DETALHES   ESQ/DIR: PAGINA");
 }
 
 void CMenuManager::RenderGameDetailsPage(
@@ -725,7 +925,8 @@ void CMenuManager::RenderGameDetailsPage(
     unsigned nW,
     unsigned nH)
 {
-    if (m_pInventory == 0 || m_GameSelection >= m_pInventory->nFileCount)
+    unsigned nSelFile = GetSelectedFileIndex();
+    if (m_pInventory == 0 || nSelFile >= m_pInventory->nFileCount)
     {
         GoBack();
         RenderGamesPage(Graphics, nX, nY, nW, nH);
@@ -742,7 +943,7 @@ void CMenuManager::RenderGameDetailsPage(
         nVisible = 3;
     m_LastVisibleRows = nVisible;
 
-    unsigned nEntryCount = GetGameEntriesCount(m_GameSelection);
+    unsigned nEntryCount = GetGameEntriesCount(nSelFile);
 
     if (nEntryCount == 0)
     {
@@ -767,7 +968,7 @@ void CMenuManager::RenderGameDetailsPage(
 
         for (unsigned local = nStart; local < nEnd; local++)
         {
-            unsigned nGlobal = GetEntryGlobalIndex(m_GameSelection, local);
+            unsigned nGlobal = GetEntryGlobalIndex(nSelFile, local);
             if (nGlobal >= m_pInventory->nEntryCount)
                 break;
 
@@ -830,7 +1031,7 @@ void CMenuManager::RenderGameDetailsPage(
             C2DGraphics::AlignRight);
     }
 
-    if (m_bHasVerifyResult && m_nVerifyFileIndex == m_GameSelection)
+    if (m_bHasVerifyResult && m_nVerifyFileIndex == nSelFile)
     {
         boolean bOk = (m_VerifyResult.nFailedEntries == 0);
         char VerifyBuf[96];
@@ -879,41 +1080,45 @@ void CMenuManager::RenderSettingsPage(
         : "Indisponivel";
     const char *pMuteText = (m_pAudio != 0 && m_pAudio->IsMuted())
         ? "MUDO" : "LIGADO";
-    const char *pTestText = (m_pAudio != 0 && m_pAudio->IsTonePlaying())
-        ? "TOCANDO..." : "EXECUTAR";
-
-    const char *pColorOrder = (m_pRetroHost != 0 && m_pRetroHost->GetSwapRB())
-        ? "BGR565 (R<->B)" : "RGB565 (Padrao)";
     const char *pFilterName = (m_pRetroHost != 0)
         ? m_pRetroHost->GetVideoFilterName() : "Indisponivel";
 
-    const char *Labels[5] =
+    const char *Labels[6] =
     {
         "Saida de Audio",
         "Estado do Som",
-        "Testar Audio (Chime)",
-        "Ordem de Cores (Jogo)",
-        "Filtro de Video"
+        "Filtro de Video",
+        "Remapear Controle P1",
+        "Remapear Controle P2",
+        "Restaurar Controles"
     };
-    const char *Values[5] = { pOutName, pMuteText, pTestText, pColorOrder, pFilterName };
+    const char *Values[6] =
+    {
+        pOutName,
+        pMuteText,
+        pFilterName,
+        "INICIAR",
+        "INICIAR",
+        "PADRAO"
+    };
 
     unsigned nRowY = nY + 32;
-    for (unsigned i = 0; i < 5; i++)
+    for (unsigned i = 0; i < 6; i++)
     {
         boolean bSelected = (i == m_SettingsSelection);
         if (bSelected)
         {
-            Graphics.DrawRect(nX + 18, nRowY, nW - 36, 32, UI_COLOR_SELECT_BG);
-            Graphics.DrawRect(nX + 18, nRowY, 4, 32, UI_COLOR_ACCENT);
+            Graphics.DrawRect(nX + 18, nRowY, nW - 36, 30, UI_COLOR_SELECT_BG);
+            Graphics.DrawRect(nX + 18, nRowY, 4, 30, UI_COLOR_ACCENT);
         }
         else
         {
-            Graphics.DrawRectOutline(nX + 18, nRowY, nW - 36, 32, UI_COLOR_BORDER);
+            Graphics.DrawRectOutline(nX + 18, nRowY, nW - 36, 30, UI_COLOR_BORDER);
         }
 
         Graphics.DrawText(
-            nX + 34,
-            nRowY + 8,
+            nX + 32,
+            nRowY + 7,
             bSelected ? UI_COLOR_TEXT : UI_COLOR_TEXT_DIM,
             Labels[i]);
 
@@ -922,46 +1127,99 @@ void CMenuManager::RenderSettingsPage(
             ValColor = UI_COLOR_WARN;
 
         Graphics.DrawText(
-            nX + nW - 34,
-            nRowY + 8,
+            nX + nW - 32,
+            nRowY + 7,
             ValColor,
             Values[i],
             C2DGraphics::AlignRight);
 
-        nRowY += 38;
+        nRowY += 34;
     }
 
-    char InfoBuf[96];
-    InfoBuf[0] = '\0';
-    if (m_pAudio != 0 && m_pAudio->IsReady())
+    if (m_pSettingsMsg != 0 && m_pSettingsMsg[0] != '\0')
     {
-        AppendText(InfoBuf, sizeof(InfoBuf), "Driver: OK  |  ");
-        AppendUnsigned(InfoBuf, sizeof(InfoBuf), m_pAudio->GetSampleRate());
-        AppendText(InfoBuf, sizeof(InfoBuf), " Hz  |  Stereo S16LE  |  Queue ");
-        AppendUnsigned(InfoBuf, sizeof(InfoBuf), m_pAudio->GetQueueSizeFrames());
-        AppendText(InfoBuf, sizeof(InfoBuf), " frames");
-        Graphics.DrawText(nX + 20, nY + 226, UI_COLOR_OK, InfoBuf);
+        Graphics.DrawText(nX + 20, nY + 244, UI_COLOR_OK, m_pSettingsMsg);
     }
     else
     {
         Graphics.DrawText(
             nX + 20,
-            nY + 226,
-            UI_COLOR_ERROR,
-            "Driver de audio nao inicializado. Tente alternar HDMI/PWM.");
+            nY + 244,
+            UI_COLOR_TEXT_DIM,
+            "Hi-scores e NVRAM salvos automaticamente em SD:/saves/mame2003-plus/");
     }
-
-    Graphics.DrawText(
-        nX + 20,
-        nY + 246,
-        UI_COLOR_TEXT_DIM,
-        "Sharp Bilinear reduz shimmering mantendo pixels nitidos.");
 
     Graphics.DrawText(
         nX + 14,
         nY + nH - 22,
         UI_COLOR_TEXT_DIM,
-        "CIMA/BAIXO: ITEM   ENTER/A/ESQ/DIR: ALTERAR   ESC/B: VOLTAR");
+        "CIMA/BAIXO: ITEM   A/ENTER/ESQ/DIR: ALTERAR   B/ESC: VOLTAR PARA JOGOS");
+}
+
+void CMenuManager::RenderRemapOverlay(
+    C2DGraphics &Graphics,
+    unsigned nX,
+    unsigned nY,
+    unsigned nW,
+    unsigned nH)
+{
+    static const char *s_StepNames[ARCADE_PAD_MAP_COUNT] =
+    {
+        "B (Chute / Btn 2)",
+        "A (Soco / Btn 1)",
+        "Y (Chute Forte / Btn 4)",
+        "X (Soco Forte / Btn 3)",
+        "L1 (Defesa / Soco Forte)",
+        "R1 (Corrida / Chute Forte)",
+        "L2 (Extra 1)",
+        "R2 (Extra 2)",
+        "SELECT (Ficha / Config)",
+        "START (Inicio / Sair 3s)"
+    };
+
+    unsigned nCardW = (nW > 120) ? (nW - 120) : nW;
+    if (nCardW > 540) nCardW = 540;
+    unsigned nCardH = 150;
+    unsigned nCardX = nX + (nW - nCardW) / 2;
+    unsigned nCardY = nY + (nH - nCardH) / 2;
+
+    Graphics.DrawRect(nCardX, nCardY, nCardW, nCardH, UI_COLOR_PANEL_DARK);
+    Graphics.DrawRectOutline(nCardX, nCardY, nCardW, nCardH, UI_COLOR_ACCENT);
+
+    Graphics.DrawText(
+        nCardX + nCardW / 2,
+        nCardY + 22,
+        UI_COLOR_ACCENT,
+        (m_nRemapPort == 0) ? "REMAPEAR CONTROLE P1" : "REMAPEAR CONTROLE P2",
+        C2DGraphics::AlignCenter);
+
+    Graphics.DrawText(
+        nCardX + nCardW / 2,
+        nCardY + 54,
+        UI_COLOR_TEXT_DIM,
+        "Pressione no controle o botao para:",
+        C2DGraphics::AlignCenter);
+
+    const char *pStepName = (m_nRemapStep < ARCADE_PAD_MAP_COUNT)
+        ? s_StepNames[m_nRemapStep] : "";
+    Graphics.DrawText(
+        nCardX + nCardW / 2,
+        nCardY + 80,
+        UI_COLOR_AMBER,
+        pStepName,
+        C2DGraphics::AlignCenter);
+
+    char ProgBuf[48];
+    ProgBuf[0] = '\0';
+    AppendText(ProgBuf, sizeof(ProgBuf), "Passo ");
+    AppendUnsigned(ProgBuf, sizeof(ProgBuf), m_nRemapStep + 1);
+    AppendText(ProgBuf, sizeof(ProgBuf), "/10   |   ESC: Cancelar");
+    Graphics.DrawText(
+        nCardX + nCardW / 2,
+        nCardY + 116,
+        UI_COLOR_TEXT_DIM,
+        ProgBuf,
+        C2DGraphics::AlignCenter);
 }
 
 void CMenuManager::RenderAboutPage(
@@ -1021,18 +1279,34 @@ void CMenuManager::Render(C2DGraphics &Graphics)
 
     if (m_Page == MenuPageGameDetails)
     {
-        char TitleBuf[64];
+        char TitleBuf[96];
         TitleBuf[0] = '\0';
-        AppendText(TitleBuf, sizeof(TitleBuf), "ROM: ");
-        if (m_pInventory != 0 && m_GameSelection < m_pInventory->nFileCount)
+        unsigned nSelFile = GetSelectedFileIndex();
+        if (m_pInventory != 0 && nSelFile < m_pInventory->nFileCount)
         {
-            char BaseBuf[48];
-            FormatTruncated(
-                BaseBuf,
-                sizeof(BaseBuf),
-                GetBaseName(m_pInventory->Files[m_GameSelection].Path),
-                36);
+            char FallbackBuf[64];
+            const char *pTitle = CGameDB::GetDisplayTitle(
+                m_pInventory->Files[nSelFile].Path,
+                FallbackBuf,
+                sizeof(FallbackBuf));
+            char BaseBuf[64];
+            FormatTruncated(BaseBuf, sizeof(BaseBuf), pTitle, 44);
             AppendText(TitleBuf, sizeof(TitleBuf), BaseBuf);
+
+            TGameMetadata Meta;
+            if (CGameDB::Lookup(m_pInventory->Files[nSelFile].Path, &Meta))
+            {
+                if (Meta.nYear > 0)
+                {
+                    AppendText(TitleBuf, sizeof(TitleBuf), " (");
+                    AppendUnsigned(TitleBuf, sizeof(TitleBuf), Meta.nYear);
+                    AppendText(TitleBuf, sizeof(TitleBuf), ")");
+                }
+            }
+        }
+        else
+        {
+            AppendText(TitleBuf, sizeof(TitleBuf), "DETALHES DA ROM");
         }
         RenderFrame(Graphics, TitleBuf);
         RenderGameDetailsPage(Graphics, nPanelX, nPanelY, nPanelW, nPanelH);
@@ -1043,6 +1317,8 @@ void CMenuManager::Render(C2DGraphics &Graphics)
     {
         RenderFrame(Graphics, "CONFIGURACOES");
         RenderSettingsPage(Graphics, nPanelX, nPanelY, nPanelW, nPanelH);
+        if (m_bRemapping)
+            RenderRemapOverlay(Graphics, nPanelX, nPanelY, nPanelW, nPanelH);
         return;
     }
 

@@ -305,7 +305,8 @@ static const retro_core_api s_TestCoreAPI =
     core_reset,
     core_run,
     core_load_game,
-    core_unload_game
+    core_unload_game,
+    0
 };
 
 const retro_core_api *GetRetroTestCoreAPI(void)

@@ -5,6 +5,7 @@
 #include <circle/usb/usbgamepad.h>
 
 #include "inputmanager.h"
+#include "../configmanager.h"
 
 enum TInputAction
 {
@@ -38,7 +39,9 @@ public:
 
     TInputAction MapEvent(
         const TInputEvent *pEvent,
-        const CInputManager *pInputManager = 0)
+        const CInputManager *pInputManager = 0,
+        boolean bIsKnownGamePad = FALSE,
+        const unsigned *pCustomMap = 0)
     {
         if (pEvent == 0)
             return InputActionNone;
@@ -107,7 +110,8 @@ public:
             }
         }
 
-        // Botoes digitais (padrao Circle + bitmasks do gamepad generico ja validado).
+        // Botoes digitais: usa perfil do Circle apenas se o gamepad for conhecido;
+        // caso contrario, usa o perfil generico exato (sem colisao com L2/R2).
         if (pEvent->type == InputButtonDown)
         {
             unsigned Button = pEvent->code;
@@ -117,17 +121,25 @@ public:
             if (Button == GamePadButtonLeft)  return InputActionLeft;
             if (Button == GamePadButtonRight) return InputActionRight;
 
-            if (Button == GamePadButtonA || Button == 0x1 || Button == 0x800)
-                return InputActionConfirm;
+            if (bIsKnownGamePad)
+            {
+                if (Button == GamePadButtonA)      return InputActionConfirm;
+                if (Button == GamePadButtonB)      return InputActionBack;
+                if (Button == GamePadButtonStart)  return InputActionStart;
+                if (Button == GamePadButtonSelect) return InputActionSelect;
+            }
+            else
+            {
+                unsigned nA = (pCustomMap != 0) ? pCustomMap[PadMapA] : 0x1u;
+                unsigned nB = (pCustomMap != 0) ? pCustomMap[PadMapB] : 0x2u;
+                unsigned nSel = (pCustomMap != 0) ? pCustomMap[PadMapSelect] : 0x400u;
+                unsigned nSta = (pCustomMap != 0) ? pCustomMap[PadMapStart] : 0x800u;
 
-            if (Button == GamePadButtonB || Button == 0x2 || Button == 0x400)
-                return InputActionBack;
-
-            if (Button == GamePadButtonStart)
-                return InputActionStart;
-
-            if (Button == GamePadButtonSelect)
-                return InputActionSelect;
+                if (Button == nA)   return InputActionConfirm; // A
+                if (Button == nB)   return InputActionBack;    // B
+                if (Button == nSel) return InputActionSelect;  // Select
+                if (Button == nSta) return InputActionStart;   // Start
+            }
 
             return InputActionNone;
         }

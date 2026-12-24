@@ -384,7 +384,12 @@ TShutdownMode CKernel::Run(void)
 
 #ifdef ARCADEOS_HAS_MAME2003PLUS
             f_mkdir("SD:/system");
+            f_mkdir("SD:/system/mame2003-plus");
             f_mkdir("SD:/saves");
+            f_mkdir("SD:/saves/mame2003-plus");
+            f_mkdir("SD:/saves/mame2003-plus/hi");
+            f_mkdir("SD:/saves/mame2003-plus/nvram");
+            f_mkdir("SD:/saves/mame2003-plus/cfg");
 #endif
 
             ListRootDirectory();
@@ -489,9 +494,9 @@ void CKernel::PollUSBDevices(void)
 
             m_pGamePad[i]->RegisterRemovedHandler(GamePadRemovedHandler, this);
             m_pGamePad[i]->RegisterStatusHandler(GamePadStatusHandler);
-            m_RetroHost.SetPortIsKnownGamePad(
-                i,
-                (m_pGamePad[i]->GetProperties() & GamePadPropertyIsKnown) != 0);
+            boolean bKnown = (m_pGamePad[i]->GetProperties() & GamePadPropertyIsKnown) != 0;
+            m_RetroHost.SetPortIsKnownGamePad(i, bKnown);
+            m_Menu.SetPortIsKnownGamePad(i, bKnown);
 
             m_Logger.Write(FromKernel, LogNotice, "USB gamepad detected");
         }
@@ -534,6 +539,8 @@ void CKernel::LoadConfig(void)
     m_Audio.SetMuted(Cfg.bAudioMuted);
     m_RetroHost.SetSwapRB(Cfg.bSwapRB);
     m_RetroHost.SetVideoFilter(Cfg.VideoFilter);
+    m_RetroHost.SetPadMap(0, Cfg.PadMap[0]);
+    m_RetroHost.SetPadMap(1, Cfg.PadMap[1]);
     m_Logger.Write(
         FromKernel,
         LogNotice,
@@ -552,6 +559,13 @@ void CKernel::SaveConfig(void)
     Cfg.bAudioMuted = m_Audio.IsMuted();
     Cfg.bSwapRB = m_RetroHost.GetSwapRB();
     Cfg.VideoFilter = m_RetroHost.GetVideoFilter();
+    const unsigned *pM0 = m_RetroHost.GetPadMap(0);
+    const unsigned *pM1 = m_RetroHost.GetPadMap(1);
+    for (unsigned i = 0; i < ARCADE_PAD_MAP_COUNT; i++)
+    {
+        Cfg.PadMap[0][i] = (pM0 != 0) ? pM0[i] : 0;
+        Cfg.PadMap[1][i] = (pM1 != 0) ? pM1[i] : 0;
+    }
 
     if (CConfigManager::Save(&Cfg))
         m_Logger.Write(FromKernel, LogNotice, "Config saved to SD:/arcadeos.cfg");
@@ -1218,8 +1232,14 @@ void CKernel::ProcessInputEvents(void)
                 Event.code);
         }
 
-        TInputAction Action = m_ActionMapper.MapEvent(&Event, &m_InputManager);
-        if (Action != InputActionNone && m_Menu.HandleAction(Action))
+        if (m_Menu.IsRemapping())
+        {
+            if (m_Menu.HandleRemapEvent(&Event))
+                m_bScreenDirty = TRUE;
+        }
+        else if (m_Menu.HandleEvent(&Event, &m_InputManager))
+        {
             m_bScreenDirty = TRUE;
+        }
     }
 }

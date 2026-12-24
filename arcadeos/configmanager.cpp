@@ -8,6 +8,25 @@
 
 #include <string.h>
 
+static const char *s_BtnKeySuffix[ARCADE_PAD_MAP_COUNT] =
+{
+    "b", "a", "y", "x", "l1", "r1", "l2", "r2", "select", "start"
+};
+
+static const unsigned s_DefaultGenericMap[ARCADE_PAD_MAP_COUNT] =
+{
+    0x002u, // B
+    0x001u, // A
+    0x010u, // Y
+    0x008u, // X
+    0x040u, // L1
+    0x080u, // R1
+    0x100u, // L2
+    0x200u, // R2
+    0x400u, // Select
+    0x800u  // Start
+};
+
 static void TrimLine(char *pLine)
 {
     unsigned nLen = strlen(pLine);
@@ -43,6 +62,33 @@ static TVideoFilter StringToFilter(const char *pValue)
     return VideoFilterSharpBilinear;
 }
 
+static unsigned ParseUint(const char *pText)
+{
+    if (pText == 0 || pText[0] == '\0')
+        return 0;
+
+    if (pText[0] == '0' && (pText[1] == 'x' || pText[1] == 'X'))
+    {
+        unsigned nVal = 0;
+        for (unsigned i = 2; pText[i] != '\0'; i++)
+        {
+            char c = pText[i];
+            unsigned d;
+            if (c >= '0' && c <= '9') d = (unsigned) (c - '0');
+            else if (c >= 'a' && c <= 'f') d = (unsigned) (c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F') d = (unsigned) (c - 'A' + 10);
+            else break;
+            nVal = (nVal << 4) | d;
+        }
+        return nVal;
+    }
+
+    unsigned nVal = 0;
+    for (unsigned i = 0; pText[i] >= '0' && pText[i] <= '9'; i++)
+        nVal = nVal * 10u + (unsigned) (pText[i] - '0');
+    return nVal;
+}
+
 static void AppendText(char *pDest, unsigned nDestSize, const char *pText)
 {
     if (pDest == 0 || nDestSize == 0 || pText == 0)
@@ -54,6 +100,33 @@ static void AppendText(char *pDest, unsigned nDestSize, const char *pText)
     pDest[nLen] = '\0';
 }
 
+static void AppendUint(char *pDest, unsigned nDestSize, unsigned nValue)
+{
+    char Digits[16];
+    unsigned nDigits = 0;
+    do
+    {
+        Digits[nDigits++] = '0' + (char) (nValue % 10u);
+        nValue /= 10u;
+    }
+    while (nValue != 0 && nDigits < sizeof(Digits));
+
+    char Text[17];
+    unsigned nOut = 0;
+    while (nDigits > 0)
+        Text[nOut++] = Digits[--nDigits];
+    Text[nOut] = '\0';
+    AppendText(pDest, nDestSize, Text);
+}
+
+void CConfigManager::SetDefaultPadMap(unsigned pMap[ARCADE_PAD_MAP_COUNT])
+{
+    if (pMap == 0)
+        return;
+    for (unsigned i = 0; i < ARCADE_PAD_MAP_COUNT; i++)
+        pMap[i] = s_DefaultGenericMap[i];
+}
+
 void CConfigManager::SetDefaults(TArcadeConfig *pConfig)
 {
     if (pConfig == 0)
@@ -63,6 +136,8 @@ void CConfigManager::SetDefaults(TArcadeConfig *pConfig)
     pConfig->bAudioMuted = FALSE;
     pConfig->bSwapRB = FALSE;
     pConfig->VideoFilter = VideoFilterSharpBilinear;
+    SetDefaultPadMap(pConfig->PadMap[0]);
+    SetDefaultPadMap(pConfig->PadMap[1]);
 }
 
 boolean CConfigManager::Load(TArcadeConfig *pConfig, const char *pPath)
@@ -76,7 +151,7 @@ boolean CConfigManager::Load(TArcadeConfig *pConfig, const char *pPath)
     if (f_open(&File, pPath, FA_READ) != FR_OK)
         return FALSE;
 
-    char Buf[512];
+    char Buf[1024];
     UINT nRead = 0;
     FRESULT Res = f_read(&File, Buf, sizeof(Buf) - 1, &nRead);
     f_close(&File);
@@ -112,10 +187,7 @@ boolean CConfigManager::Load(TArcadeConfig *pConfig, const char *pPath)
 
                 if (StrEq(pKey, "audio_output"))
                 {
-                    if (StrEq(pVal, "pwm"))
-                        pConfig->AudioOutput = AudioOutputPWM;
-                    else
-                        pConfig->AudioOutput = AudioOutputHDMI;
+                    pConfig->AudioOutput = StrEq(pVal, "pwm") ? AudioOutputPWM : AudioOutputHDMI;
                 }
                 else if (StrEq(pKey, "audio_muted"))
                 {
@@ -128,6 +200,22 @@ boolean CConfigManager::Load(TArcadeConfig *pConfig, const char *pPath)
                 else if (StrEq(pKey, "video_filter"))
                 {
                     pConfig->VideoFilter = StringToFilter(pVal);
+                }
+                else if ((pKey[0] == 'p') && (pKey[1] == '1' || pKey[1] == '2')
+                         && strncmp(pKey + 2, "_btn_", 5) == 0)
+                {
+                    unsigned nPort = (unsigned) (pKey[1] - '1');
+                    const char *pSuffix = pKey + 7;
+                    for (unsigned i = 0; i < ARCADE_PAD_MAP_COUNT; i++)
+                    {
+                        if (StrEq(pSuffix, s_BtnKeySuffix[i]))
+                        {
+                            unsigned nCode = ParseUint(pVal);
+                            if (nCode != 0)
+                                pConfig->PadMap[nPort][i] = nCode;
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -145,7 +233,7 @@ boolean CConfigManager::Save(const TArcadeConfig *pConfig, const char *pPath)
     if (pConfig == 0 || pPath == 0)
         return FALSE;
 
-    char Buf[256];
+    char Buf[768];
     Buf[0] = '\0';
 
     AppendText(Buf, sizeof(Buf), "# ArcadeOS configuration\n");
@@ -158,6 +246,18 @@ boolean CConfigManager::Save(const TArcadeConfig *pConfig, const char *pPath)
     AppendText(Buf, sizeof(Buf), "video_filter=");
     AppendText(Buf, sizeof(Buf), FilterToString(pConfig->VideoFilter));
     AppendText(Buf, sizeof(Buf), "\n");
+
+    for (unsigned p = 0; p < 2; p++)
+    {
+        for (unsigned i = 0; i < ARCADE_PAD_MAP_COUNT; i++)
+        {
+            AppendText(Buf, sizeof(Buf), (p == 0) ? "p1_btn_" : "p2_btn_");
+            AppendText(Buf, sizeof(Buf), s_BtnKeySuffix[i]);
+            AppendText(Buf, sizeof(Buf), "=");
+            AppendUint(Buf, sizeof(Buf), pConfig->PadMap[p][i]);
+            AppendText(Buf, sizeof(Buf), "\n");
+        }
+    }
 
     FIL File;
     if (f_open(&File, pPath, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK)

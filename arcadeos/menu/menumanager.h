@@ -49,14 +49,20 @@ public:
     void SetLaunchTestCoreCallback(TLaunchCoreCallback pCallback, void *pContext);
     void SetLaunchGameCallback(TLaunchGameCallback pCallback, void *pContext);
     void SetSettingsChangedCallback(TSettingsChangedCallback pCallback, void *pContext);
+    void SetPortIsKnownGamePad(unsigned nPort, boolean bIsKnown);
 
     boolean HandleAction(TInputAction Action);
-    boolean HandleEvent(const TInputEvent *pEvent);
+    boolean HandleEvent(const TInputEvent *pEvent, const CInputManager *pInputManager = 0);
+    boolean IsRemapping(void) const;
+    boolean HandleRemapEvent(const TInputEvent *pEvent);
     void Render(C2DGraphics &Graphics);
 
 private:
     unsigned GetGameListCount(void) const;
+    unsigned GetSelectedFileIndex(void) const;
     unsigned GetGameEntriesCount(unsigned nFileIndex) const;
+    void RebuildSortedOrder(void);
+    static int CompareStringsNoCase(const char *a, const char *b);
     unsigned GetEntryGlobalIndex(unsigned nFileIndex, unsigned nLocalIndex) const;
     const char *GetZipMethodBadge(unsigned nFileIndex, T2DColor *pColor) const;
     static const char *GetBaseName(const char *pPath);
@@ -75,6 +81,7 @@ private:
     void RenderGamesPage(C2DGraphics &Graphics, unsigned nX, unsigned nY, unsigned nW, unsigned nH);
     void RenderGameDetailsPage(C2DGraphics &Graphics, unsigned nX, unsigned nY, unsigned nW, unsigned nH);
     void RenderSettingsPage(C2DGraphics &Graphics, unsigned nX, unsigned nY, unsigned nW, unsigned nH);
+    void RenderRemapOverlay(C2DGraphics &Graphics, unsigned nX, unsigned nY, unsigned nW, unsigned nH);
     void RenderAboutPage(C2DGraphics &Graphics, unsigned nX, unsigned nY, unsigned nW, unsigned nH);
 
 private:
@@ -84,6 +91,7 @@ private:
     unsigned m_EntrySelection;
     unsigned m_SettingsSelection;
     unsigned m_LastVisibleRows;
+    unsigned m_SortedOrder[ZIP_INVENTORY_MAX_FILES];
 
     const TZipInventory *m_pInventory;
     TZipVerifyCallback m_pVerifyCallback;
@@ -101,6 +109,12 @@ private:
     unsigned m_nVerifyFileIndex;
     TZipVerifyResult m_VerifyResult;
 
+    boolean m_bPortKnownGamePad[INPUT_MAX_GAMEPADS];
+    boolean m_bRemapping;
+    unsigned m_nRemapPort;
+    unsigned m_nRemapStep;
+    unsigned m_TempRemap[ARCADE_PAD_MAP_COUNT];
+    const char *m_pSettingsMsg;
     CInputActionMapper m_ActionMapper;
 };
 

@@ -8,6 +8,7 @@
 #include <circle/usb/usbhcidevice.h>
 
 #include "../audio/audiomanager.h"
+#include "../configmanager.h"
 #include "../input/inputmanager.h"
 #include "../video/video_blit.h"
 #include "../video/video_worker.h"
@@ -58,6 +59,10 @@ public:
     TVideoFilter GetVideoFilter(void) const;
     const char *GetVideoFilterName(void) const;
 
+    void SetPadMap(unsigned nPort, const unsigned pMap[ARCADE_PAD_MAP_COUNT]);
+    const unsigned *GetPadMap(unsigned nPort) const;
+    void ResetPadMaps(void);
+
 #ifdef ARM_ALLOW_MULTI_CORE
     void SetVideoWorker(CVideoWorker *pWorker);
 #endif
@@ -105,6 +110,8 @@ private:
     boolean m_bFBPage;
     boolean m_bSwapRB;
     TVideoFilter m_VideoFilter;
+    boolean m_bFight6;
+    unsigned m_PadMap[RETRO_MAX_PORTS][ARCADE_PAD_MAP_COUNT];
     boolean m_bExitBarWasDrawn;
     boolean m_bNeedClearBothPages;
 #ifdef ARM_ALLOW_MULTI_CORE

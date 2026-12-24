@@ -10,6 +10,8 @@ DEFINE += -DARCADEOS_HAS_MAME2003PLUS
 OBJS = main.o \
        kernel.o \
        configmanager.o \
+       metadata/gamedb.o \
+       metadata/gamedb_data.o \
        input/inputmanager.o \
        menu/menumanager.o \
        audio/audiomanager.o \
@@ -39,6 +41,8 @@ CIRCLEHOME = ../circle
 OBJS = main.o \
        kernel.o \
        configmanager.o \
+       metadata/gamedb.o \
+       metadata/gamedb_data.o \
        input/inputmanager.o \
        menu/menumanager.o \
        audio/audiomanager.o \

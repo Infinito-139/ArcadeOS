@@ -1,4 +1,5 @@
 #include "retro_host.h"
+#include "../metadata/gamedb.h"
 #include "../video/ui_palette.h"
 #include "../video/video_blit.h"
 
@@ -43,6 +44,7 @@ CRetroHost::CRetroHost(
     m_bFBPage(FALSE),
     m_bSwapRB(FALSE),
     m_VideoFilter(VideoFilterSharpBilinear),
+    m_bFight6(FALSE),
     m_bExitBarWasDrawn(FALSE),
     m_bNeedClearBothPages(TRUE),
 #ifdef ARM_ALLOW_MULTI_CORE
@@ -55,6 +57,7 @@ CRetroHost::CRetroHost(
     m_nAudioFramesTotal(0)
 {
     memset(&m_AVInfo, 0, sizeof(m_AVInfo));
+    ResetPadMaps();
     ClearInputState();
 }
 
@@ -158,6 +161,27 @@ const char *CRetroHost::GetVideoFilterName(void) const
     case VideoFilterSharpBilinear: return "Sharp Bilinear";
     default:                       return "Nearest";
     }
+}
+
+void CRetroHost::SetPadMap(unsigned nPort, const unsigned pMap[ARCADE_PAD_MAP_COUNT])
+{
+    if (nPort >= RETRO_MAX_PORTS || pMap == 0)
+        return;
+    for (unsigned i = 0; i < ARCADE_PAD_MAP_COUNT; i++)
+        m_PadMap[nPort][i] = pMap[i];
+}
+
+const unsigned *CRetroHost::GetPadMap(unsigned nPort) const
+{
+    if (nPort >= RETRO_MAX_PORTS)
+        return 0;
+    return m_PadMap[nPort];
+}
+
+void CRetroHost::ResetPadMaps(void)
+{
+    for (unsigned p = 0; p < RETRO_MAX_PORTS; p++)
+        CConfigManager::SetDefaultPadMap(m_PadMap[p]);
 }
 
 #ifdef ARM_ALLOW_MULTI_CORE
@@ -284,37 +308,66 @@ void CRetroHost::HandleInputEvent(const TInputEvent *pEvent)
         if (bDown)
             m_nLastRawButton = Btn;
 
+        boolean bA, bB, bX, bY, bL1, bR1, bL2, bR2, bSel, bSta;
         if (m_bPortKnownGamePad[nPort])
         {
-            if (Btn == GamePadButtonUp)     SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_UP, bDown);
-            if (Btn == GamePadButtonDown)   SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_DOWN, bDown);
-            if (Btn == GamePadButtonLeft)   SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_LEFT, bDown);
-            if (Btn == GamePadButtonRight)  SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_RIGHT, bDown);
-            if (Btn == GamePadButtonA)      SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_A, bDown);
-            if (Btn == GamePadButtonB)      SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_B, bDown);
-            if (Btn == GamePadButtonX)      SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_X, bDown);
-            if (Btn == GamePadButtonY)      SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_Y, bDown);
-            if (Btn == GamePadButtonLB)     SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_L, bDown);
-            if (Btn == GamePadButtonRB)     SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_R, bDown);
-            if (Btn == GamePadButtonStart)  SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_START, bDown);
-            if (Btn == GamePadButtonSelect) SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_SELECT, bDown);
+            if (Btn == GamePadButtonUp)    SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_UP, bDown);
+            if (Btn == GamePadButtonDown)  SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_DOWN, bDown);
+            if (Btn == GamePadButtonLeft)  SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_LEFT, bDown);
+            if (Btn == GamePadButtonRight) SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_RIGHT, bDown);
+
+            bA   = (Btn == GamePadButtonA);
+            bB   = (Btn == GamePadButtonB);
+            bX   = (Btn == GamePadButtonX);
+            bY   = (Btn == GamePadButtonY);
+            bL1  = (Btn == GamePadButtonLB);
+            bR1  = (Btn == GamePadButtonRB);
+            bL2  = (Btn == GamePadButtonLT);
+            bR2  = (Btn == GamePadButtonRT);
+            bSel = (Btn == GamePadButtonSelect);
+            bSta = (Btn == GamePadButtonStart);
         }
         else
         {
-            // Perfil validado do gamepad generico USB:
-            // A=0x1, B=0x2, X=0x8, Y=0x10, L1=0x40, R1=0x80,
-            // L2=0x100, R2=0x200, Select=0x400, Start=0x800
-            if (Btn == 0x1)   SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_A, bDown);
-            if (Btn == 0x2)   SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_B, bDown);
-            if (Btn == 0x8)   SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_X, bDown);
-            if (Btn == 0x10)  SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_Y, bDown);
-            if (Btn == 0x40)  SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_L, bDown);
-            if (Btn == 0x80)  SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_R, bDown);
-            if (Btn == 0x100) SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_L2, bDown);
-            if (Btn == 0x200) SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_R2, bDown);
-            if (Btn == 0x400) SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_SELECT, bDown);
-            if (Btn == 0x800) SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_START, bDown);
+            const unsigned *pM = m_PadMap[nPort];
+            bA   = (Btn == pM[PadMapA]);
+            bB   = (Btn == pM[PadMapB]);
+            bX   = (Btn == pM[PadMapX]);
+            bY   = (Btn == pM[PadMapY]);
+            bL1  = (Btn == pM[PadMapL1]);
+            bR1  = (Btn == pM[PadMapR1]);
+            bL2  = (Btn == pM[PadMapL2]);
+            bR2  = (Btn == pM[PadMapR2]);
+            bSel = (Btn == pM[PadMapSelect]);
+            bSta = (Btn == pM[PadMapStart]);
         }
+
+        // Unified ArcadeOS standard mapping on top of mame2003-plus PAD_CLASSIC
+        // (JOYPAD_B=BTN1, JOYPAD_A=BTN2, JOYPAD_Y=BTN3, JOYPAD_X=BTN4, L=BTN5, R=BTN6):
+        //  - Capcom 6-btn fighters (bFight6): X/Y/L1 = LP/MP/HP, A/B/R1 = LK/MK/HK
+        //  - MK / KOF / all others:           A/B = LP/LK, X/Y = HP/HK, L1 = Block, R1 = Run
+        if (m_bFight6)
+        {
+            if (bX)  SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_B, bDown); // BTN1 (LP)
+            if (bY)  SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_A, bDown); // BTN2 (MP)
+            if (bL1) SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_Y, bDown); // BTN3 (HP)
+            if (bA)  SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_X, bDown); // BTN4 (LK)
+            if (bB)  SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_L, bDown); // BTN5 (MK)
+            if (bR1) SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_R, bDown); // BTN6 (HK)
+        }
+        else
+        {
+            if (bA)  SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_B, bDown); // BTN1 (LP)
+            if (bB)  SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_A, bDown); // BTN2 (LK)
+            if (bX)  SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_Y, bDown); // BTN3 (HP)
+            if (bY)  SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_X, bDown); // BTN4 (HK)
+            if (bL1) SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_L, bDown); // BTN5 (Block)
+            if (bR1) SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_R, bDown); // BTN6 (Run)
+        }
+        if (bL2)  SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_L2, bDown);
+        if (bR2)  SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_R2, bDown);
+        if (bSel) SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_SELECT, bDown);
+        if (bSta) SetBit(&m_PadState[nPort], RETRO_DEVICE_ID_JOYPAD_START, bDown);
         return;
     }
 
@@ -444,9 +497,16 @@ int CRetroHost::EnvCallback(unsigned cmd, void *data)
                     return 1;
                 }
                 if (strcmp(pVar->key, "mame2003-plus_skip_disclaimer") == 0
-                    || strcmp(pVar->key, "mame2003-plus_skip_warnings") == 0)
+                    || strcmp(pVar->key, "mame2003-plus_skip_warnings") == 0
+                    || strcmp(pVar->key, "mame2003-plus_core_sys_subfolder") == 0
+                    || strcmp(pVar->key, "mame2003-plus_core_save_subfolder") == 0)
                 {
                     pVar->value = "enabled";
+                    return 1;
+                }
+                if (strcmp(pVar->key, "mame2003-plus_autosave_hiscore") == 0)
+                {
+                    pVar->value = "default";
                     return 1;
                 }
                 if (strcmp(pVar->key, "mame2003-plus_brightness") == 0
@@ -833,6 +893,20 @@ boolean CRetroHost::RunCore(
     pCore->get_system_info(&SysInfo);
 
     pCore->init();
+
+    m_bFight6 = FALSE;
+    if (pGamePath != 0 && pGamePath[0] != '\0')
+    {
+        TGameMetadata Meta;
+        if (CGameDB::Lookup(pGamePath, &Meta))
+            m_bFight6 = Meta.bFight6;
+    }
+
+    if (pCore->set_controller_port_device != 0)
+    {
+        for (unsigned port = 0; port < RETRO_MAX_PORTS; port++)
+            pCore->set_controller_port_device(port, RETRO_DEVICE_JOYPAD);
+    }
 
     struct retro_game_info GameInfo;
     memset(&GameInfo, 0, sizeof(GameInfo));
