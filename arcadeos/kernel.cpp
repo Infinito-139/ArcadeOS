@@ -1,7 +1,9 @@
 #include "kernel.h"
 #include "configmanager.h"
+#include "metadata/gamedb.h"
 #include "retro/mame2003plus_core.h"
 #include "retro/test_core.h"
+#include "video/ui_draw.h"
 #include "video/ui_palette.h"
 #include "zipreader.h"
 
@@ -305,46 +307,55 @@ void CKernel::RenderBootScreen(const char *pStatus, const char *pDetail)
 {
     unsigned nW = m_Graphics.GetWidth();
     unsigned nH = m_Graphics.GetHeight();
+    unsigned nTitleScale = (nW >= 1100) ? 3u : 2u;
+    unsigned nSubScale = (nH >= 700) ? 2u : 1u;
 
-    m_Graphics.ClearScreen(UI_COLOR_BG);
+    UIDrawGradientV(m_Graphics, 0, 0, nW, nH, UI_COLOR_HEADER, UI_COLOR_BG);
 
-    unsigned nCardW = (nW > 80) ? (nW - 80) : nW;
-    unsigned nCardH = 140;
+    unsigned nCardW = (nW > 120) ? (nW - 120) : nW;
+    if (nCardW > 760) nCardW = 760;
+    unsigned nCardH = (nH >= 700) ? 240u : 168u;
     unsigned nCardX = (nW - nCardW) / 2;
     unsigned nCardY = (nH - nCardH) / 2;
 
-    m_Graphics.DrawRect(nCardX, nCardY, nCardW, nCardH, UI_COLOR_PANEL);
-    m_Graphics.DrawRectOutline(nCardX, nCardY, nCardW, nCardH, UI_COLOR_ACCENT);
+    UIDrawGradientV(m_Graphics, nCardX, nCardY, nCardW, nCardH, UI_COLOR_PANEL, UI_COLOR_PANEL_DARK);
+    m_Graphics.DrawRect(nCardX, nCardY, nCardW, 4, UI_COLOR_ACCENT);
+    m_Graphics.DrawRectOutline(nCardX, nCardY, nCardW, nCardH, UI_COLOR_BORDER);
 
-    m_Graphics.DrawText(
-        nW / 2,
-        nCardY + 26,
+    unsigned nTitleY = nCardY + ((nH >= 700) ? 36u : 22u);
+    UIDrawTextScaled(
+        m_Graphics,
+        (int) (nW / 2),
+        (int) nTitleY,
         UI_COLOR_ACCENT,
         "ARCADE OS",
-        C2DGraphics::AlignCenter);
-    m_Graphics.DrawText(
-        nW / 2,
-        nCardY + 52,
-        UI_COLOR_TEXT_DIM,
-        "Bare-Metal Arcade System | RPi 3B ARM32 | mame2003-plus",
+        nTitleScale,
         C2DGraphics::AlignCenter);
 
-    m_Graphics.DrawRect(nCardX + 32, nCardY + 80, nCardW - 64, 2, UI_COLOR_BORDER);
+    unsigned nLineY = nTitleY + 16u * nTitleScale + ((nH >= 700) ? 24u : 14u);
+    m_Graphics.DrawRect(nCardX + 40, nLineY, nCardW - 80, 2, UI_COLOR_BORDER);
 
-    m_Graphics.DrawText(
-        nW / 2,
-        nCardY + 94,
+    unsigned nStatusY = nLineY + ((nH >= 700) ? 22u : 14u);
+    UIDrawTextScaled(
+        m_Graphics,
+        (int) (nW / 2),
+        (int) nStatusY,
         UI_COLOR_AMBER,
         pStatus,
+        nSubScale,
         C2DGraphics::AlignCenter);
 
     if (pDetail != 0 && pDetail[0] != '\0')
     {
-        m_Graphics.DrawText(
+        unsigned nDetailY = nStatusY + 16u * nSubScale + ((nH >= 700) ? 14u : 8u);
+        UIDrawTextFit(
+            m_Graphics,
             nW / 2,
-            nCardY + 114,
+            nDetailY,
+            nCardW - 48,
             UI_COLOR_TEXT_DIM,
             pDetail,
+            1u,
             C2DGraphics::AlignCenter);
     }
 
@@ -353,7 +364,7 @@ void CKernel::RenderBootScreen(const char *pStatus, const char *pDetail)
 
 TShutdownMode CKernel::Run(void)
 {
-    RenderBootScreen("INICIALIZANDO HARDWARE...", "Verificando cartao SD e arquivos ZIP");
+    RenderBootScreen("STARTING...", "Preparing system");
 
     m_Logger.Write(
         FromKernel,
@@ -368,7 +379,7 @@ TShutdownMode CKernel::Run(void)
     if (!m_EMMC.Initialize())
     {
         m_Logger.Write(FromKernel, LogWarning, "SD card initialization failed");
-        RenderBootScreen("CARTAO SD NAO DETECTADO", "Iniciando menu principal");
+        RenderBootScreen("NO SD CARD", "Insert SD card and restart");
         m_Timer.MsDelay(1000);
     }
     else
@@ -390,6 +401,7 @@ TShutdownMode CKernel::Run(void)
             f_mkdir("SD:/saves/mame2003-plus/hi");
             f_mkdir("SD:/saves/mame2003-plus/nvram");
             f_mkdir("SD:/saves/mame2003-plus/cfg");
+            f_mkdir("SD:/thumbnails");
 #endif
 
             ListRootDirectory();
@@ -405,7 +417,7 @@ TShutdownMode CKernel::Run(void)
                 LogError,
                 "FAT mount failed: error %d",
                 (int) Result);
-            RenderBootScreen("ERRO AO MONTAR FAT", "Verifique o formato FAT32 do SD");
+            RenderBootScreen("SD CARD ERROR", "Check SD card and restart");
             m_Timer.MsDelay(1200);
         }
     }
@@ -435,7 +447,7 @@ TShutdownMode CKernel::Run(void)
         ProcessInputEvents();
 
         if (UpdateDiagnostics())
-            m_bScreenDirty = TRUE;
+            (void) 0;
 
         if (m_bScreenDirty)
         {
@@ -579,7 +591,9 @@ void CKernel::LaunchGame(unsigned nFileIndex)
 
     ResetMame2003PlusJitPool();
     const char *pPath = s_ZipInventory.Files[nFileIndex].Path;
-    RenderBootScreen("CARREGANDO MAME2003-PLUS...", pPath);
+    char FallbackTitle[64];
+    const char *pTitle = CGameDB::GetDisplayTitle(pPath, FallbackTitle, sizeof(FallbackTitle));
+    RenderBootScreen("LOADING...", pTitle);
 
     TRetroSessionStats Stats;
     boolean bOK = m_RetroHost.RunCore(
@@ -867,7 +881,7 @@ void CKernel::ScanDirectory(
 
 void CKernel::ListRootDirectory(void)
 {
-    RenderBootScreen("ESCANEANDO CARTAO SD...", "Procurando arquivos .zip");
+    RenderBootScreen("SCANNING GAMES...", "Please wait");
 
     s_ZipInventory.nFileCount = 0;
     s_ZipInventory.nEntryCount = 0;
@@ -896,12 +910,10 @@ void CKernel::ListRootDirectory(void)
     char DetailBuf[80];
     DetailBuf[0] = '\0';
     AppendUint(DetailBuf, sizeof(DetailBuf), m_nValidZipFiles);
-    AppendStr(DetailBuf, sizeof(DetailBuf), " ZIP validos  |  ");
-    AppendUint(DetailBuf, sizeof(DetailBuf), m_nZipEntries);
-    AppendStr(DetailBuf, sizeof(DetailBuf), " entradas");
+    AppendStr(DetailBuf, sizeof(DetailBuf), (m_nValidZipFiles == 1) ? " game found" : " games found");
 
-    RenderBootScreen("SD PRONTO", DetailBuf);
-    m_Timer.MsDelay(700);
+    RenderBootScreen("READY", DetailBuf);
+    m_Timer.MsDelay(500);
 }
 
 boolean CKernel::UpdateDiagnostics(void)
@@ -1073,7 +1085,6 @@ void CKernel::RenderDiagnosticsPanel(void)
 void CKernel::RenderFullFrame(void)
 {
     m_Menu.Render(m_Graphics);
-    RenderDiagnosticsPanel();
     m_Graphics.UpdateDisplay();
 }
 

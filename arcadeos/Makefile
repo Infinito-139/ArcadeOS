@@ -15,6 +15,7 @@ OBJS = main.o \
        input/inputmanager.o \
        menu/menumanager.o \
        audio/audiomanager.o \
+       video/png_loader.o \
        video/video_worker.o \
        retro/retro_host.o \
        retro/test_core.o \
@@ -46,6 +47,7 @@ OBJS = main.o \
        input/inputmanager.o \
        menu/menumanager.o \
        audio/audiomanager.o \
+       video/png_loader.o \
        video/video_worker.o \
        retro/retro_host.o \
        retro/test_core.o \

@@ -7,6 +7,7 @@
 #include "../audio/audiomanager.h"
 #include "../input/inputaction.h"
 #include "../retro/retro_host.h"
+#include "../video/png_loader.h"
 #include "../zipreader.h"
 
 enum TMenuPage
@@ -115,6 +116,8 @@ private:
     unsigned m_nRemapStep;
     unsigned m_TempRemap[ARCADE_PAD_MAP_COUNT];
     const char *m_pSettingsMsg;
+    unsigned m_nThumbFileIndex;
+    TThumbImage m_Thumb;
     CInputActionMapper m_ActionMapper;
 };
 

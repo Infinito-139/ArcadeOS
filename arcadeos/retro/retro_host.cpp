@@ -156,10 +156,10 @@ const char *CRetroHost::GetVideoFilterName(void) const
 {
     switch (m_VideoFilter)
     {
-    case VideoFilterNearest:       return "Nearest (Raw)";
-    case VideoFilterBilinear:      return "Bilinear";
-    case VideoFilterSharpBilinear: return "Sharp Bilinear";
-    default:                       return "Nearest";
+    case VideoFilterNearest:       return "Original";
+    case VideoFilterBilinear:      return "Smooth";
+    case VideoFilterSharpBilinear: return "Sharp";
+    default:                       return "Original";
     }
 }
 
@@ -588,8 +588,9 @@ void CRetroHost::ConvertAndBlitFrame(
         }
     }
 
-    boolean bDrawExit = (m_bStartHoldActive && m_nStartHoldMs >= 200u);
-    boolean bClearTop = (!bDrawExit && m_bExitBarWasDrawn);
+    // Hold START for 3s still exits silently without drawing an overlay bar.
+    boolean bDrawExit = FALSE;
+    boolean bClearTop = FALSE;
 
 #ifdef ARM_ALLOW_MULTI_CORE
     if (m_pVideoWorker != 0 && m_pVideoWorker->IsRunning())

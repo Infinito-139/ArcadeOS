@@ -1,5 +1,6 @@
 #include "menumanager.h"
 #include "../metadata/gamedb.h"
+#include "../video/ui_draw.h"
 #include "../video/ui_palette.h"
 
 #include <string.h>
@@ -31,10 +32,12 @@ CMenuManager::CMenuManager(void)
     m_bRemapping(FALSE),
     m_nRemapPort(0),
     m_nRemapStep(0),
-    m_pSettingsMsg(0)
+    m_pSettingsMsg(0),
+    m_nThumbFileIndex(ZIP_INVENTORY_MAX_FILES)
 {
     memset(&m_VerifyResult, 0, sizeof(m_VerifyResult));
     memset(m_TempRemap, 0, sizeof(m_TempRemap));
+    memset(&m_Thumb, 0, sizeof(m_Thumb));
     for (unsigned i = 0; i < ZIP_INVENTORY_MAX_FILES; i++)
         m_SortedOrder[i] = i;
     for (unsigned i = 0; i < INPUT_MAX_GAMEPADS; i++)
@@ -47,6 +50,8 @@ void CMenuManager::SetZipInventory(const TZipInventory *pInventory)
     m_GameSelection = 0;
     m_EntrySelection = 0;
     m_bHasVerifyResult = FALSE;
+    m_nThumbFileIndex = ZIP_INVENTORY_MAX_FILES;
+    m_Thumb.bValid = FALSE;
     RebuildSortedOrder();
 }
 
@@ -429,20 +434,20 @@ void CMenuManager::ToggleSetting(void)
         TAudioOutput Next = (m_pAudio->GetOutput() == AudioOutputHDMI)
             ? AudioOutputPWM : AudioOutputHDMI;
         m_pAudio->SetOutput(Next);
-        m_pSettingsMsg = "Saida de audio salva em SD:/arcadeos.cfg";
+        m_pSettingsMsg = "Audio output saved";
         bChanged = TRUE;
     }
     else if (m_SettingsSelection == 1 && m_pAudio != 0)
     {
         m_pAudio->SetMuted(!m_pAudio->IsMuted());
-        m_pSettingsMsg = "Estado do som salvo em SD:/arcadeos.cfg";
+        m_pSettingsMsg = "Sound setting saved";
         bChanged = TRUE;
     }
     else if (m_SettingsSelection == 2 && m_pRetroHost != 0)
     {
         unsigned nNext = ((unsigned) m_pRetroHost->GetVideoFilter() + 1u) % VideoFilterCount;
         m_pRetroHost->SetVideoFilter((TVideoFilter) nNext);
-        m_pSettingsMsg = "Filtro de video salvo em SD:/arcadeos.cfg";
+        m_pSettingsMsg = "Video filter saved";
         bChanged = TRUE;
     }
 
@@ -485,7 +490,7 @@ void CMenuManager::ConfirmSelection(void)
         if (m_SettingsSelection == 5 && m_pRetroHost != 0)
         {
             m_pRetroHost->ResetPadMaps();
-            m_pSettingsMsg = "Controles restaurados para o padrao";
+            m_pSettingsMsg = "Controls reset to default";
             if (m_pSettingsChanged != 0)
                 m_pSettingsChanged(m_pSettingsChangedContext);
             return;
@@ -550,7 +555,7 @@ boolean CMenuManager::HandleRemapEvent(const TInputEvent *pEvent)
     if (pEvent->type == InputKeyDown && pEvent->code == 0x29)
     {
         m_bRemapping = FALSE;
-        m_pSettingsMsg = "Remapeamento cancelado";
+        m_pSettingsMsg = "Remapping canceled";
         return TRUE;
     }
 
@@ -564,8 +569,8 @@ boolean CMenuManager::HandleRemapEvent(const TInputEvent *pEvent)
         if (m_pRetroHost != 0)
             m_pRetroHost->SetPadMap(m_nRemapPort, m_TempRemap);
         m_pSettingsMsg = (m_nRemapPort == 0)
-            ? "Controle P1 salvo em SD:/arcadeos.cfg"
-            : "Controle P2 salvo em SD:/arcadeos.cfg";
+            ? "Player 1 saved"
+            : "Player 2 saved";
         if (m_pSettingsChanged != 0)
             m_pSettingsChanged(m_pSettingsChangedContext);
     }
@@ -632,13 +637,6 @@ boolean CMenuManager::HandleAction(TInputAction Action)
         return FALSE;
 
     case InputActionStart:
-        if (m_Page == MenuPageGames && GetGameListCount() > 0 && m_GameSelection < GetGameListCount())
-        {
-            m_EntrySelection = 0;
-            m_bHasVerifyResult = FALSE;
-            m_Page = MenuPageGameDetails;
-            return TRUE;
-        }
         return FALSE;
 
     case InputActionBack:
@@ -669,30 +667,38 @@ void CMenuManager::RenderFrame(C2DGraphics &Graphics, const char *pPageTitle)
 {
     unsigned nW = Graphics.GetWidth();
     unsigned nH = Graphics.GetHeight();
+    boolean bTall = (nH >= 680);
+    unsigned nHeaderH = bTall ? 68u : 46u;
+    unsigned nTitleScale = (nW >= 1000) ? 2u : 1u;
 
-    Graphics.ClearScreen(UI_COLOR_BG);
+    // Fundo com gradiente vertical mantendo a paleta azul MAME
+    UIDrawGradientV(Graphics, 0, 0, nW, nH, UI_COLOR_HEADER, UI_COLOR_BG);
 
-    // Header bar
-    Graphics.DrawRect(0, 0, nW, 42, UI_COLOR_HEADER);
-    Graphics.DrawRect(0, 42, nW, 2, UI_COLOR_ACCENT);
-    Graphics.DrawText(16, 13, UI_COLOR_ACCENT, "ARCADE OS");
-    Graphics.DrawText(
-        nW - 16,
-        13,
-        UI_COLOR_TEXT_DIM,
-        "RPi3B ARM32 | mame2003-plus | RGB565",
+    // Barra superior estilo Pandora Box (tons puros do logo MAME)
+    UIDrawGradientV(Graphics, 0, 0, nW, nHeaderH, COLOR2D(0, 102, 188), UI_COLOR_HEADER);
+    Graphics.DrawRect(0, nHeaderH - 3, nW, 3, UI_COLOR_ACCENT);
+
+    unsigned nLogoY = (nHeaderH > 16u * nTitleScale)
+        ? ((nHeaderH - 3 - 16u * nTitleScale) / 2u) : 6u;
+    unsigned nPad = (nW >= 960) ? 20u : 12u;
+
+    // Sombra sutil + logo ARCADE OS grande
+    if (nTitleScale >= 2u)
+        UIDrawTextScaled(Graphics, (int) (nPad + 2), (int) (nLogoY + 2), COLOR2D(0, 52, 108), "ARCADE OS", nTitleScale);
+    UIDrawTextScaled(Graphics, (int) nPad, (int) nLogoY, UI_COLOR_TEXT, "ARCADE OS", nTitleScale);
+
+    // Secao atual no canto direito do header
+    unsigned nPageScale = (nH >= 680) ? 2u : 1u;
+    unsigned nSubY = (nHeaderH > 16u * nPageScale)
+        ? ((nHeaderH - 3 - 16u * nPageScale) / 2u) : 6u;
+    UIDrawTextScaled(
+        Graphics,
+        (int) (nW - nPad),
+        (int) nSubY,
+        UI_COLOR_AMBER,
+        pPageTitle,
+        nPageScale,
         C2DGraphics::AlignRight);
-
-    // Main panel card
-    unsigned nPanelX = 12;
-    unsigned nPanelY = 52;
-    unsigned nPanelW = (nW > 24) ? (nW - 24) : nW;
-    unsigned nPanelH = (nH > 188) ? (nH - 188) : 160;
-
-    Graphics.DrawRect(nPanelX, nPanelY, nPanelW, nPanelH, UI_COLOR_PANEL);
-    Graphics.DrawRect(nPanelX, nPanelY, nPanelW, 26, UI_COLOR_PANEL_DARK);
-    Graphics.DrawRectOutline(nPanelX, nPanelY, nPanelW, nPanelH, UI_COLOR_BORDER);
-    Graphics.DrawText(nPanelX + 12, nPanelY + 5, UI_COLOR_AMBER, pPageTitle);
 }
 
 void CMenuManager::RenderMainPage(
@@ -755,167 +761,375 @@ void CMenuManager::RenderGamesPage(
     unsigned nW,
     unsigned nH)
 {
-    unsigned nContentTop = nY + 34;
-    unsigned nFooterY = nY + nH - 22;
-    unsigned nAvailH = (nFooterY > nContentTop + 22) ? (nFooterY - nContentTop - 22) : 60;
-    unsigned nRowH = 20;
-    unsigned nVisible = nAvailH / nRowH;
-    if (nVisible < 3)
-        nVisible = 3;
-    m_LastVisibleRows = nVisible;
+    boolean bSplit = (nW >= 900); // 16:9, 16:10 e 4:3 (>=1024px) em 2 colunas; 640x480/800x600 empilhado
+    boolean bTall = (nH >= 520);
+    unsigned nListScale = (nW >= 960 && nH >= 540) ? 2u : 1u;
+    unsigned nFooterH = bTall ? 46u : 32u;
+    unsigned nFooterY = nY + nH - nFooterH;
+    unsigned nGap = bSplit ? 18u : 10u;
 
+    // Footer estilo arcade com badges dos botoes
+    Graphics.DrawRect(nX, nFooterY, nW, nFooterH, UI_COLOR_PANEL_DARK);
+    Graphics.DrawRect(nX, nFooterY, nW, 2, UI_COLOR_BORDER);
+    {
+        unsigned nBtnH = bTall ? 28u : 20u;
+        unsigned nBtnY = nFooterY + (nFooterH - nBtnH) / 2u + 1u;
+        unsigned nLblY = nFooterY + (nFooterH - 16u) / 2u + 1u;
+        unsigned nCurX = nX + 12u;
+
+        UIDrawPill(Graphics, nCurX, nBtnY, 28, nBtnH, UI_COLOR_ACCENT, UI_COLOR_AMBER, UI_COLOR_BG, "A", 1);
+        nCurX += 34;
+        UIDrawTextScaled(Graphics, (int) nCurX, (int) nLblY, UI_COLOR_TEXT, "PLAY", 1);
+        nCurX += (nW >= 900) ? 70u : 56u;
+
+        UIDrawPill(Graphics, nCurX, nBtnY, 64, nBtnH, UI_COLOR_PANEL, UI_COLOR_ACCENT, UI_COLOR_AMBER, "SELECT", 1);
+        nCurX += 70;
+        UIDrawTextScaled(Graphics, (int) nCurX, (int) nLblY, UI_COLOR_TEXT, "SETTINGS", 1);
+        nCurX += (nW >= 900) ? 98u : 80u;
+
+        if (nW >= 760)
+        {
+            UIDrawPill(Graphics, nCurX, nBtnY, 88, nBtnH, UI_COLOR_PANEL, UI_COLOR_BORDER, UI_COLOR_TEXT_DIM, "LEFT/RIGHT", 1);
+            nCurX += 94;
+            UIDrawTextScaled(Graphics, (int) nCurX, (int) nLblY, UI_COLOR_TEXT_DIM, "PAGE", 1);
+        }
+    }
+
+    unsigned nBodyH = (nFooterY > nY + 10) ? (nFooterY - nY - 10) : 120;
     unsigned nCount = GetGameListCount();
 
     if (nCount == 0)
     {
-        Graphics.DrawText(
-            nX + 20,
-            nContentTop + 24,
+        UIDrawGradientV(Graphics, nX, nY, nW, nBodyH, UI_COLOR_PANEL, UI_COLOR_PANEL_DARK);
+        Graphics.DrawRectOutline(nX, nY, nW, nBodyH, UI_COLOR_BORDER);
+        UIDrawTextScaled(
+            Graphics,
+            (int) (nX + nW / 2),
+            (int) (nY + nBodyH / 2 - 28),
             UI_COLOR_WARN,
-            "Nenhum arquivo .zip valido encontrado em SD:/.");
-        Graphics.DrawText(
-            nX + 20,
-            nContentTop + 48,
+            "NO GAMES FOUND",
+            nListScale,
+            C2DGraphics::AlignCenter);
+        UIDrawTextScaled(
+            Graphics,
+            (int) (nX + nW / 2),
+            (int) (nY + nBodyH / 2 + 12),
             UI_COLOR_TEXT_DIM,
-            "Copie romsets do mame2003-plus para SD:/roms/ e reinicie.");
+            "Copy games into the roms folder on the SD card.",
+            1,
+            C2DGraphics::AlignCenter);
+        return;
+    }
+
+    if (m_GameSelection >= nCount)
+        m_GameSelection = nCount - 1;
+
+    // Geometria responsiva da lista e do card de destaque
+    unsigned nListX = nX;
+    unsigned nListY = nY;
+    unsigned nListW = nW;
+    unsigned nListH = nBodyH;
+
+    unsigned nCardX = nX;
+    unsigned nCardY = nY;
+    unsigned nCardW = nW;
+    unsigned nCardH = 104u;
+
+    if (bSplit)
+    {
+        nListW = (nW * 57u) / 100u;
+        nCardX = nX + nListW + nGap;
+        nCardY = nY;
+        nCardW = nW - nListW - nGap;
+        nCardH = nBodyH;
     }
     else
     {
-        if (m_GameSelection >= nCount)
-            m_GameSelection = nCount - 1;
+        nCardH = (nBodyH >= 320) ? 108u : 92u;
+        nListH = (nBodyH > nCardH + nGap) ? (nBodyH - nCardH - nGap) : 120u;
+        nCardY = nY + nListH + nGap;
+    }
 
-        unsigned nPage = m_GameSelection / nVisible;
-        unsigned nStart = nPage * nVisible;
-        unsigned nEnd = nStart + nVisible;
-        if (nEnd > nCount)
-            nEnd = nCount;
+    // Painel da lista de jogos
+    UIDrawGradientV(Graphics, nListX, nListY, nListW, nListH, UI_COLOR_PANEL, UI_COLOR_PANEL_DARK);
+    Graphics.DrawRectOutline(nListX, nListY, nListW, nListH, UI_COLOR_BORDER);
 
-        unsigned nPlayersX = nW - 18;
-        unsigned nYearX = nW - 60;
-        unsigned nMfgX = nW - 110;
-        unsigned nMfgMaxChars = (nW >= 900) ? 26u : 14u;
-        unsigned nRightReserved = (nW >= 900) ? 344u : 244u;
-        unsigned nMaxNameChars = (nW > nRightReserved) ? ((nW - nRightReserved) / CHAR_W) : 16u;
+    unsigned nRowH = (nListScale >= 2u) ? ((nH >= 900) ? 50u : 44u) : 26u;
+    unsigned nInnerPad = 10u;
+    unsigned nInnerH = (nListH > nInnerPad * 2 + 4) ? (nListH - nInnerPad * 2 - 4) : nRowH;
+    unsigned nVisible = nInnerH / nRowH;
+    if (nVisible < 3)
+        nVisible = 3;
+    m_LastVisibleRows = nVisible;
 
-        // Column headers (below panel title bar)
-        Graphics.DrawText(nX + 18, nContentTop, UI_COLOR_ACCENT, "JOGO");
-        Graphics.DrawText(nX + nMfgX, nContentTop, UI_COLOR_ACCENT, "FABRICANTE", C2DGraphics::AlignRight);
-        Graphics.DrawText(nX + nYearX, nContentTop, UI_COLOR_ACCENT, "ANO", C2DGraphics::AlignRight);
-        Graphics.DrawText(nX + nPlayersX, nContentTop, UI_COLOR_ACCENT, "JOG", C2DGraphics::AlignRight);
+    unsigned nPage = m_GameSelection / nVisible;
+    unsigned nStart = nPage * nVisible;
+    unsigned nEnd = nStart + nVisible;
+    if (nEnd > nCount)
+        nEnd = nCount;
 
-        unsigned nListTop = nContentTop + 20;
-        unsigned nListAvail = (nFooterY > nListTop + 4) ? (nFooterY - nListTop - 4) : 60;
-        nVisible = nListAvail / nRowH;
-        if (nVisible < 3)
-            nVisible = 3;
-        m_LastVisibleRows = nVisible;
+    unsigned nScrollW = 8u;
+    unsigned nItemW = nListW - nInnerPad * 2 - nScrollW - 8u;
 
-        nPage = m_GameSelection / nVisible;
-        nStart = nPage * nVisible;
-        nEnd = nStart + nVisible;
-        if (nEnd > nCount)
-            nEnd = nCount;
+    for (unsigned i = nStart; i < nEnd; i++)
+    {
+        unsigned nFileIndex = m_SortedOrder[i];
+        const TZipFileRecord *pFile = &m_pInventory->Files[nFileIndex];
+        unsigned nRowY = nListY + nInnerPad + (i - nStart) * nRowH;
+        boolean bSelected = (i == m_GameSelection);
 
-        for (unsigned i = nStart; i < nEnd; i++)
+        if (bSelected)
         {
-            unsigned nFileIndex = m_SortedOrder[i];
-            const TZipFileRecord *pFile = &m_pInventory->Files[nFileIndex];
-            unsigned nRowY = nListTop + (i - nStart) * nRowH;
-            boolean bSelected = (i == m_GameSelection);
-
-            if (bSelected)
-            {
-                Graphics.DrawRect(nX + 8, nRowY, nW - 16, nRowH - 1, UI_COLOR_SELECT_BG);
-                Graphics.DrawRect(nX + 8, nRowY, 3, nRowH - 1, UI_COLOR_ACCENT);
-            }
-
-            TGameMetadata Meta;
-            boolean bHasMeta = CGameDB::Lookup(pFile->Path, &Meta);
-
-            char FallbackBuf[64];
-            const char *pTitle = (bHasMeta && Meta.pTitle != 0 && Meta.pTitle[0] != '\0')
-                ? Meta.pTitle
-                : CGameDB::GetDisplayTitle(pFile->Path, FallbackBuf, sizeof(FallbackBuf));
-
-            char NameBuf[128];
-            FormatTruncated(NameBuf, sizeof(NameBuf), pTitle, nMaxNameChars);
-            Graphics.DrawText(
-                nX + 18,
-                nRowY + 2,
-                bSelected ? UI_COLOR_TEXT : UI_COLOR_TEXT_DIM,
-                NameBuf);
-
-            // Fabricante
-            char MfgBuf[40];
-            FormatTruncated(
-                MfgBuf,
-                sizeof(MfgBuf),
-                (bHasMeta && Meta.pManufacturer != 0 && Meta.pManufacturer[0] != '\0')
-                    ? Meta.pManufacturer : "-",
-                nMfgMaxChars);
-            Graphics.DrawText(
-                nX + nMfgX,
-                nRowY + 2,
-                bSelected ? UI_COLOR_TEXT : UI_COLOR_TEXT_DIM,
-                MfgBuf,
-                C2DGraphics::AlignRight);
-
-            // Ano
-            char YearBuf[12];
-            YearBuf[0] = '\0';
-            if (bHasMeta && Meta.nYear > 0)
-                AppendUnsigned(YearBuf, sizeof(YearBuf), Meta.nYear);
-            else
-                AppendText(YearBuf, sizeof(YearBuf), "-");
-            Graphics.DrawText(
-                nX + nYearX,
-                nRowY + 2,
-                bSelected ? UI_COLOR_AMBER : UI_COLOR_TEXT_DIM,
-                YearBuf,
-                C2DGraphics::AlignRight);
-
-            // Numero de jogadores
-            char PlayersBuf[12];
-            PlayersBuf[0] = '\0';
-            if (bHasMeta && Meta.nPlayers > 0)
-            {
-                AppendUnsigned(PlayersBuf, sizeof(PlayersBuf), Meta.nPlayers);
-                AppendText(PlayersBuf, sizeof(PlayersBuf), "P");
-            }
-            else
-            {
-                AppendText(PlayersBuf, sizeof(PlayersBuf), "-");
-            }
-            Graphics.DrawText(
-                nX + nPlayersX,
-                nRowY + 2,
-                bSelected ? UI_COLOR_ACCENT : UI_COLOR_TEXT_DIM,
-                PlayersBuf,
-                C2DGraphics::AlignRight);
+            UIDrawGradientV(
+                Graphics,
+                nListX + nInnerPad,
+                nRowY,
+                nItemW,
+                nRowH - 4,
+                UI_COLOR_ACCENT,
+                COLOR2D(0, 114, 198));
+            Graphics.DrawRect(nListX + nInnerPad, nRowY, 6, nRowH - 4, UI_COLOR_TEXT);
+            Graphics.DrawRectOutline(nListX + nInnerPad, nRowY, nItemW, nRowH - 4, UI_COLOR_AMBER);
+        }
+        else
+        {
+            Graphics.DrawRect(
+                nListX + nInnerPad,
+                nRowY + nRowH - 5,
+                nItemW,
+                1,
+                COLOR2D(0, 96, 174));
         }
 
-        char PageBuf[64];
-        PageBuf[0] = '\0';
-        AppendText(PageBuf, sizeof(PageBuf), "Pagina ");
-        AppendUnsigned(PageBuf, sizeof(PageBuf), nPage + 1);
-        AppendText(PageBuf, sizeof(PageBuf), "/");
-        AppendUnsigned(PageBuf, sizeof(PageBuf), (nCount + nVisible - 1) / nVisible);
-        if (m_pInventory->bTruncated)
-            AppendText(PageBuf, sizeof(PageBuf), " [TRUNCADO]");
+        // Numero do jogo (01, 02, ...)
+        char NumBuf[12];
+        NumBuf[0] = '\0';
+        if (i + 1 < 10)
+            AppendText(NumBuf, sizeof(NumBuf), "0");
+        AppendUnsigned(NumBuf, sizeof(NumBuf), i + 1);
 
-        Graphics.DrawText(
-            nX + nW - 14,
-            nY + 5,
+        unsigned nTextY = nRowY + ((nRowH - 4 > 16u * nListScale)
+            ? ((nRowH - 4 - 16u * nListScale) / 2u) : 2u);
+        unsigned nNumX = nListX + nInnerPad + (bSelected ? 16u : 12u);
+        UIDrawTextScaled(
+            Graphics,
+            (int) nNumX,
+            (int) nTextY,
+            bSelected ? UI_COLOR_AMBER : UI_COLOR_ACCENT,
+            NumBuf,
+            nListScale);
+
+        unsigned nTitleX = nNumX + 8u * nListScale * 2u + 14u;
+        unsigned nTitleMaxW = (nListX + nInnerPad + nItemW > nTitleX + 10u)
+            ? (nListX + nInnerPad + nItemW - nTitleX - 10u) : 64u;
+
+        char FallbackBuf[64];
+        const char *pTitle = CGameDB::GetDisplayTitle(pFile->Path, FallbackBuf, sizeof(FallbackBuf));
+        UIDrawTextFit(
+            Graphics,
+            nTitleX,
+            nTextY,
+            nTitleMaxW,
+            bSelected ? UI_COLOR_TEXT : UI_COLOR_TEXT_DIM,
+            pTitle,
+            nListScale);
+    }
+
+    // Barra de rolagem vertical proporcional
+    {
+        unsigned nTrackX = nListX + nListW - nInnerPad - nScrollW;
+        unsigned nTrackY = nListY + nInnerPad;
+        unsigned nTrackH = (nListH > nInnerPad * 2) ? (nListH - nInnerPad * 2) : 20;
+        Graphics.DrawRect(nTrackX, nTrackY, nScrollW, nTrackH, UI_COLOR_BG);
+        unsigned nThumbH = (nCount > nVisible) ? ((nTrackH * nVisible) / nCount) : nTrackH;
+        if (nThumbH < 24) nThumbH = (nTrackH < 24) ? nTrackH : 24;
+        unsigned nThumbMaxY = (nTrackH > nThumbH) ? (nTrackH - nThumbH) : 0;
+        unsigned nThumbY = nTrackY + ((nCount > 1) ? ((nThumbMaxY * m_GameSelection) / (nCount - 1)) : 0);
+        Graphics.DrawRect(nTrackX, nThumbY, nScrollW, nThumbH, UI_COLOR_ACCENT);
+    }
+
+    // Card de destaque do jogo selecionado (estilo Pandora Box)
+    unsigned nSelFile = m_SortedOrder[m_GameSelection];
+    const TZipFileRecord *pSelFile = &m_pInventory->Files[nSelFile];
+    TGameMetadata Meta;
+    boolean bHasMeta = CGameDB::Lookup(pSelFile->Path, &Meta);
+    char SelFallback[64];
+    const char *pSelTitle = (bHasMeta && Meta.pTitle != 0 && Meta.pTitle[0] != '\0')
+        ? Meta.pTitle : CGameDB::GetDisplayTitle(pSelFile->Path, SelFallback, sizeof(SelFallback));
+
+    UIDrawGradientV(Graphics, nCardX, nCardY, nCardW, nCardH, UI_COLOR_PANEL, UI_COLOR_PANEL_DARK);
+    Graphics.DrawRect(nCardX, nCardY, nCardW, 4, UI_COLOR_ACCENT);
+    Graphics.DrawRectOutline(nCardX, nCardY, nCardW, nCardH, UI_COLOR_BORDER);
+
+    char YearBuf[16];
+    YearBuf[0] = '\0';
+    if (bHasMeta && Meta.nYear > 0)
+        AppendUnsigned(YearBuf, sizeof(YearBuf), Meta.nYear);
+    else
+        AppendText(YearBuf, sizeof(YearBuf), "----");
+
+    char PlayersBuf[20];
+    PlayersBuf[0] = '\0';
+    if (bHasMeta && Meta.nPlayers > 0)
+    {
+        AppendUnsigned(PlayersBuf, sizeof(PlayersBuf), Meta.nPlayers);
+        AppendText(PlayersBuf, sizeof(PlayersBuf), (Meta.nPlayers == 1) ? " PLAYER" : " PLAYERS");
+    }
+    else
+    {
+        AppendText(PlayersBuf, sizeof(PlayersBuf), "ARCADE");
+    }
+
+    const char *pMfg = (bHasMeta && Meta.pManufacturer != 0 && Meta.pManufacturer[0] != '\0')
+        ? Meta.pManufacturer : "Arcade";
+    const char *pCat = (bHasMeta && Meta.pCategory != 0 && Meta.pCategory[0] != '\0')
+        ? Meta.pCategory : "";
+
+    if (bSplit)
+    {
+        unsigned nPad = 20u;
+        // Area de thumbnail (SD:/thumbnails/<jogo>.png) ou banner azul MAME
+        unsigned nBannerH = (nCardH * 46u) / 100u;
+        if (nBannerH > 290) nBannerH = 290;
+        UIDrawGradientV(
+            Graphics,
+            nCardX + nPad,
+            nCardY + nPad,
+            nCardW - nPad * 2,
+            nBannerH,
+            COLOR2D(0, 108, 192),
+            UI_COLOR_PANEL_DARK);
+        Graphics.DrawRectOutline(
+            nCardX + nPad,
+            nCardY + nPad,
+            nCardW - nPad * 2,
+            nBannerH,
+            UI_COLOR_BORDER);
+
+        if (m_nThumbFileIndex != nSelFile)
+        {
+            m_nThumbFileIndex = nSelFile;
+            CPngLoader::LoadThumbnailForGame(
+                pSelTitle,
+                pSelFile->Path,
+                UILogicalToRGB565(UI_COLOR_PANEL_DARK),
+                &m_Thumb);
+        }
+
+        if (m_Thumb.bValid)
+        {
+            CPngLoader::DrawFit(
+                Graphics,
+                m_Thumb,
+                nCardX + nPad + 4,
+                nCardY + nPad + 4,
+                nCardW - nPad * 2 - 8,
+                nBannerH - 8);
+        }
+        else
+        {
+            char BigNum[12];
+            BigNum[0] = '\0';
+            if (m_GameSelection + 1 < 10)
+                AppendText(BigNum, sizeof(BigNum), "0");
+            AppendUnsigned(BigNum, sizeof(BigNum), m_GameSelection + 1);
+            unsigned nBigScale = (nCardW >= 460) ? 3u : 2u;
+            UIDrawTextScaled(
+                Graphics,
+                (int) (nCardX + nCardW / 2),
+                (int) (nCardY + nPad + (nBannerH - 16u * nBigScale) / 2u - 12),
+                UI_COLOR_AMBER,
+                BigNum,
+                nBigScale,
+                C2DGraphics::AlignCenter);
+
+            UIDrawTextFit(
+                Graphics,
+                nCardX + nCardW / 2,
+                nCardY + nPad + (nBannerH - 16u) / 2u + 16u * nBigScale / 2u + 4,
+                nCardW - nPad * 2 - 24,
+                UI_COLOR_TEXT,
+                pMfg,
+                1,
+                C2DGraphics::AlignCenter);
+        }
+
+        unsigned nInfoY = nCardY + nPad + nBannerH + 18u;
+        UIDrawTextFit(
+            Graphics,
+            nCardX + nPad,
+            nInfoY,
+            nCardW - nPad * 2,
+            UI_COLOR_TEXT,
+            pSelTitle,
+            2);
+        nInfoY += 44u;
+
+        unsigned nBadgeH = 34u;
+        UIDrawPill(Graphics, nCardX + nPad, nInfoY, 96, nBadgeH, UI_COLOR_BG, UI_COLOR_AMBER, UI_COLOR_AMBER, YearBuf, 1);
+        UIDrawPill(Graphics, nCardX + nPad + 108, nInfoY, 128, nBadgeH, UI_COLOR_BG, UI_COLOR_ACCENT, UI_COLOR_ACCENT, PlayersBuf, 1);
+        nInfoY += 48u;
+
+        UIDrawTextScaled(Graphics, (int) (nCardX + nPad), (int) nInfoY, UI_COLOR_TEXT_DIM, "MANUFACTURER", 1);
+        UIDrawTextFit(Graphics, nCardX + nPad, nInfoY + 18, nCardW - nPad * 2, UI_COLOR_TEXT, pMfg, 1);
+        nInfoY += 44u;
+
+        if (pCat[0] != '\0' && nInfoY + 50 < nCardY + nCardH - 72)
+        {
+            UIDrawTextScaled(Graphics, (int) (nCardX + nPad), (int) nInfoY, UI_COLOR_TEXT_DIM, "CATEGORY", 1);
+            UIDrawTextFit(Graphics, nCardX + nPad, nInfoY + 18, nCardW - nPad * 2, UI_COLOR_AMBER, pCat, 1);
+        }
+
+        unsigned nPlayH = 52u;
+        unsigned nPlayY = nCardY + nCardH - nPad - nPlayH;
+        UIDrawGradientV(
+            Graphics,
+            nCardX + nPad,
+            nPlayY,
+            nCardW - nPad * 2,
+            nPlayH,
+            UI_COLOR_ACCENT,
+            COLOR2D(0, 114, 178));
+        Graphics.DrawRectOutline(nCardX + nPad, nPlayY, nCardW - nPad * 2, nPlayH, UI_COLOR_TEXT);
+        UIDrawTextScaled(
+            Graphics,
+            (int) (nCardX + nCardW / 2),
+            (int) (nPlayY + (nPlayH - 32u) / 2u),
+            UI_COLOR_BG,
+            "PLAY",
+            2,
+            C2DGraphics::AlignCenter);
+    }
+    else
+    {
+        unsigned nPad = 14u;
+        UIDrawTextFit(Graphics, nCardX + nPad, nCardY + 14, nCardW - nPad * 2, UI_COLOR_TEXT, pSelTitle, 2);
+        UIDrawPill(Graphics, nCardX + nPad, nCardY + 56, 76, 28, UI_COLOR_BG, UI_COLOR_AMBER, UI_COLOR_AMBER, YearBuf, 1);
+        UIDrawPill(Graphics, nCardX + nPad + 86, nCardY + 56, 116, 28, UI_COLOR_BG, UI_COLOR_ACCENT, UI_COLOR_ACCENT, PlayersBuf, 1);
+        UIDrawTextFit(
+            Graphics,
+            nCardX + nCardW - nPad,
+            nCardY + 62,
+            (nCardW > 240) ? (nCardW - 240) : 120,
             UI_COLOR_TEXT_DIM,
-            PageBuf,
+            pMfg,
+            1,
             C2DGraphics::AlignRight);
     }
 
-    Graphics.DrawText(
-        nX + 14,
-        nFooterY,
-        UI_COLOR_TEXT_DIM,
-        "A/ENTER: JOGAR   SELECT: CONFIGURACOES   START: DETALHES   ESQ/DIR: PAGINA");
+    char CountBuf[32];
+    CountBuf[0] = '\0';
+    AppendUnsigned(CountBuf, sizeof(CountBuf), m_GameSelection + 1);
+    AppendText(CountBuf, sizeof(CountBuf), " / ");
+    AppendUnsigned(CountBuf, sizeof(CountBuf), nCount);
+    UIDrawTextScaled(
+        Graphics,
+        (int) (nX + nW - 14),
+        (int) (nFooterY + (nFooterH - 16u) / 2u + 1),
+        UI_COLOR_AMBER,
+        CountBuf,
+        1,
+        C2DGraphics::AlignRight);
 }
 
 void CMenuManager::RenderGameDetailsPage(
@@ -1075,85 +1289,128 @@ void CMenuManager::RenderSettingsPage(
     unsigned nW,
     unsigned nH)
 {
+    boolean bTall = (nH >= 520);
+    unsigned nScale = (nW >= 900 && nH >= 540) ? 2u : 1u;
+    unsigned nFooterH = bTall ? 46u : 32u;
+    unsigned nFooterY = nY + nH - nFooterH;
+    unsigned nBodyH = (nFooterY > nY + 10) ? (nFooterY - nY - 10) : 200;
+
+    UIDrawGradientV(Graphics, nX, nY, nW, nBodyH, UI_COLOR_PANEL, UI_COLOR_PANEL_DARK);
+    Graphics.DrawRect(nX, nY, nW, 3, UI_COLOR_ACCENT);
+    Graphics.DrawRectOutline(nX, nY, nW, nBodyH, UI_COLOR_BORDER);
+
     const char *pOutName = (m_pAudio != 0)
-        ? ((m_pAudio->GetOutput() == AudioOutputHDMI) ? "HDMI (Digital)" : "PWM (P2 3.5mm)")
-        : "Indisponivel";
+        ? ((m_pAudio->GetOutput() == AudioOutputHDMI) ? "HDMI" : "3.5mm Jack")
+        : "Unavailable";
     const char *pMuteText = (m_pAudio != 0 && m_pAudio->IsMuted())
-        ? "MUDO" : "LIGADO";
+        ? "MUTED" : "ON";
     const char *pFilterName = (m_pRetroHost != 0)
-        ? m_pRetroHost->GetVideoFilterName() : "Indisponivel";
+        ? m_pRetroHost->GetVideoFilterName() : "Unavailable";
 
     const char *Labels[6] =
     {
-        "Saida de Audio",
-        "Estado do Som",
-        "Filtro de Video",
-        "Remapear Controle P1",
-        "Remapear Controle P2",
-        "Restaurar Controles"
+        "Audio Output",
+        "Sound",
+        "Video Filter",
+        "Remap Player 1",
+        "Remap Player 2",
+        "Reset Controls"
     };
     const char *Values[6] =
     {
         pOutName,
         pMuteText,
         pFilterName,
-        "INICIAR",
-        "INICIAR",
-        "PADRAO"
+        "SET",
+        "SET",
+        "DEFAULT"
     };
 
-    unsigned nRowY = nY + 32;
+    unsigned nPadX = (nW >= 900) ? 44u : 20u;
+    unsigned nRowH = (nScale >= 2u) ? 58u : 38u;
+    unsigned nStep = nRowH + ((nScale >= 2u) ? 14u : 8u);
+    unsigned nTotalH = 6u * nStep - ((nScale >= 2u) ? 14u : 8u);
+    unsigned nRowY = nY + ((nBodyH > nTotalH + 54u) ? ((nBodyH - 42u - nTotalH) / 2u) : 18u);
+
     for (unsigned i = 0; i < 6; i++)
     {
         boolean bSelected = (i == m_SettingsSelection);
         if (bSelected)
         {
-            Graphics.DrawRect(nX + 18, nRowY, nW - 36, 30, UI_COLOR_SELECT_BG);
-            Graphics.DrawRect(nX + 18, nRowY, 4, 30, UI_COLOR_ACCENT);
+            UIDrawGradientV(
+                Graphics,
+                nX + nPadX,
+                nRowY,
+                nW - nPadX * 2,
+                nRowH,
+                UI_COLOR_ACCENT,
+                COLOR2D(0, 114, 198));
+            Graphics.DrawRect(nX + nPadX, nRowY, 6, nRowH, UI_COLOR_TEXT);
+            Graphics.DrawRectOutline(nX + nPadX, nRowY, nW - nPadX * 2, nRowH, UI_COLOR_AMBER);
         }
         else
         {
-            Graphics.DrawRectOutline(nX + 18, nRowY, nW - 36, 30, UI_COLOR_BORDER);
+            Graphics.DrawRect(nX + nPadX, nRowY, nW - nPadX * 2, nRowH, UI_COLOR_PANEL_DARK);
+            Graphics.DrawRectOutline(nX + nPadX, nRowY, nW - nPadX * 2, nRowH, UI_COLOR_BORDER);
         }
 
-        Graphics.DrawText(
-            nX + 32,
-            nRowY + 7,
+        unsigned nTextY = nRowY + (nRowH - 16u * nScale) / 2u;
+        UIDrawTextScaled(
+            Graphics,
+            (int) (nX + nPadX + 20),
+            (int) nTextY,
             bSelected ? UI_COLOR_TEXT : UI_COLOR_TEXT_DIM,
-            Labels[i]);
+            Labels[i],
+            nScale);
 
-        T2DColor ValColor = UI_COLOR_ACCENT;
+        T2DColor ValColor = UI_COLOR_AMBER;
         if (i == 1 && m_pAudio != 0 && m_pAudio->IsMuted())
             ValColor = UI_COLOR_WARN;
 
-        Graphics.DrawText(
-            nX + nW - 32,
-            nRowY + 7,
+        UIDrawTextScaled(
+            Graphics,
+            (int) (nX + nW - nPadX - 20),
+            (int) nTextY,
             ValColor,
             Values[i],
+            nScale,
             C2DGraphics::AlignRight);
 
-        nRowY += 34;
+        nRowY += nStep;
     }
 
-    if (m_pSettingsMsg != 0 && m_pSettingsMsg[0] != '\0')
-    {
-        Graphics.DrawText(nX + 20, nY + 244, UI_COLOR_OK, m_pSettingsMsg);
-    }
-    else
-    {
-        Graphics.DrawText(
-            nX + 20,
-            nY + 244,
-            UI_COLOR_TEXT_DIM,
-            "Hi-scores e NVRAM salvos automaticamente em SD:/saves/mame2003-plus/");
-    }
+    const char *pMsg = (m_pSettingsMsg != 0 && m_pSettingsMsg[0] != '\0')
+        ? m_pSettingsMsg
+        : "High scores and settings are saved automatically.";
+    T2DColor MsgCol = (m_pSettingsMsg != 0 && m_pSettingsMsg[0] != '\0')
+        ? UI_COLOR_OK : UI_COLOR_TEXT_DIM;
+    UIDrawTextScaled(
+        Graphics,
+        (int) (nX + nW / 2),
+        (int) (nY + nBodyH - 28),
+        MsgCol,
+        pMsg,
+        1,
+        C2DGraphics::AlignCenter);
 
-    Graphics.DrawText(
-        nX + 14,
-        nY + nH - 22,
-        UI_COLOR_TEXT_DIM,
-        "CIMA/BAIXO: ITEM   A/ENTER/ESQ/DIR: ALTERAR   B/ESC: VOLTAR PARA JOGOS");
+    // Footer
+    Graphics.DrawRect(nX, nFooterY, nW, nFooterH, UI_COLOR_PANEL_DARK);
+    Graphics.DrawRect(nX, nFooterY, nW, 2, UI_COLOR_BORDER);
+    {
+        unsigned nBtnH = bTall ? 28u : 20u;
+        unsigned nBtnY = nFooterY + (nFooterH - nBtnH) / 2u + 1u;
+        unsigned nLblY = nFooterY + (nFooterH - 16u) / 2u + 1u;
+        unsigned nCurX = nX + 12u;
+
+        UIDrawPill(Graphics, nCurX, nBtnY, 28, nBtnH, UI_COLOR_ACCENT, UI_COLOR_AMBER, UI_COLOR_BG, "A", 1);
+        nCurX += 34;
+        UIDrawTextScaled(Graphics, (int) nCurX, (int) nLblY, UI_COLOR_TEXT, "CHANGE", 1);
+        nCurX += 86;
+
+        UIDrawPill(Graphics, nCurX, nBtnY, 28, nBtnH, UI_COLOR_PANEL, UI_COLOR_ACCENT, UI_COLOR_AMBER, "B", 1);
+        nCurX += 34;
+        UIDrawTextScaled(Graphics, (int) nCurX, (int) nLblY, UI_COLOR_TEXT, "BACK", 1);
+    }
 }
 
 void CMenuManager::RenderRemapOverlay(
@@ -1165,60 +1422,71 @@ void CMenuManager::RenderRemapOverlay(
 {
     static const char *s_StepNames[ARCADE_PAD_MAP_COUNT] =
     {
-        "B (Chute / Btn 2)",
-        "A (Soco / Btn 1)",
-        "Y (Chute Forte / Btn 4)",
-        "X (Soco Forte / Btn 3)",
-        "L1 (Defesa / Soco Forte)",
-        "R1 (Corrida / Chute Forte)",
+        "B (Kick / Button 2)",
+        "A (Punch / Button 1)",
+        "Y (Heavy Kick / Button 4)",
+        "X (Heavy Punch / Button 3)",
+        "L1 (Block / Heavy Punch)",
+        "R1 (Run / Heavy Kick)",
         "L2 (Extra 1)",
         "R2 (Extra 2)",
-        "SELECT (Ficha / Config)",
-        "START (Inicio / Sair 3s)"
+        "SELECT (Coin / Settings)",
+        "START (Start / Hold 3s Exit)"
     };
 
+    unsigned nTitleScale = (nW >= 900) ? 2u : 1u;
     unsigned nCardW = (nW > 120) ? (nW - 120) : nW;
-    if (nCardW > 540) nCardW = 540;
-    unsigned nCardH = 150;
+    if (nCardW > 760) nCardW = 760;
+    unsigned nCardH = (nH >= 500) ? 260u : 176u;
     unsigned nCardX = nX + (nW - nCardW) / 2;
     unsigned nCardY = nY + (nH - nCardH) / 2;
 
-    Graphics.DrawRect(nCardX, nCardY, nCardW, nCardH, UI_COLOR_PANEL_DARK);
+    UIDrawGradientV(Graphics, nCardX, nCardY, nCardW, nCardH, UI_COLOR_PANEL, UI_COLOR_PANEL_DARK);
+    Graphics.DrawRect(nCardX, nCardY, nCardW, 4, UI_COLOR_ACCENT);
     Graphics.DrawRectOutline(nCardX, nCardY, nCardW, nCardH, UI_COLOR_ACCENT);
 
-    Graphics.DrawText(
-        nCardX + nCardW / 2,
-        nCardY + 22,
+    UIDrawTextScaled(
+        Graphics,
+        (int) (nCardX + nCardW / 2),
+        (int) (nCardY + ((nH >= 500) ? 30u : 20u)),
         UI_COLOR_ACCENT,
-        (m_nRemapPort == 0) ? "REMAPEAR CONTROLE P1" : "REMAPEAR CONTROLE P2",
+        (m_nRemapPort == 0) ? "REMAP PLAYER 1" : "REMAP PLAYER 2",
+        nTitleScale,
         C2DGraphics::AlignCenter);
 
-    Graphics.DrawText(
-        nCardX + nCardW / 2,
-        nCardY + 54,
+    UIDrawTextScaled(
+        Graphics,
+        (int) (nCardX + nCardW / 2),
+        (int) (nCardY + ((nH >= 500) ? 84u : 52u)),
         UI_COLOR_TEXT_DIM,
-        "Pressione no controle o botao para:",
+        "Press the button for:",
+        1,
         C2DGraphics::AlignCenter);
 
     const char *pStepName = (m_nRemapStep < ARCADE_PAD_MAP_COUNT)
         ? s_StepNames[m_nRemapStep] : "";
-    Graphics.DrawText(
+    UIDrawTextFit(
+        Graphics,
         nCardX + nCardW / 2,
-        nCardY + 80,
+        nCardY + ((nH >= 500) ? 122u : 82u),
+        nCardW - 40,
         UI_COLOR_AMBER,
         pStepName,
+        nTitleScale,
         C2DGraphics::AlignCenter);
 
     char ProgBuf[48];
     ProgBuf[0] = '\0';
-    AppendText(ProgBuf, sizeof(ProgBuf), "Passo ");
+    AppendText(ProgBuf, sizeof(ProgBuf), "Step ");
     AppendUnsigned(ProgBuf, sizeof(ProgBuf), m_nRemapStep + 1);
-    AppendText(ProgBuf, sizeof(ProgBuf), "/10   |   ESC: Cancelar");
-    Graphics.DrawText(
-        nCardX + nCardW / 2,
-        nCardY + 116,
+    AppendText(ProgBuf, sizeof(ProgBuf), "/10   |   ESC: Cancel");
+    UIDrawTextScaled(
+        Graphics,
+        (int) (nCardX + nCardW / 2),
+        (int) (nCardY + nCardH - 38),
         UI_COLOR_TEXT_DIM,
         ProgBuf,
+        1,
         C2DGraphics::AlignCenter);
 }
 
@@ -1258,10 +1526,11 @@ void CMenuManager::Render(C2DGraphics &Graphics)
 {
     unsigned nW = Graphics.GetWidth();
     unsigned nH = Graphics.GetHeight();
-    unsigned nPanelX = 12;
-    unsigned nPanelY = 52;
-    unsigned nPanelW = (nW > 24) ? (nW - 24) : nW;
-    unsigned nPanelH = (nH > 188) ? (nH - 188) : 160;
+    unsigned nHeaderH = (nH >= 680) ? 68u : 46u;
+    unsigned nPanelX = (nW >= 960) ? 20u : 10u;
+    unsigned nPanelY = nHeaderH + 12u;
+    unsigned nPanelW = (nW > nPanelX * 2) ? (nW - nPanelX * 2) : nW;
+    unsigned nPanelH = (nH > nPanelY + 8u) ? (nH - nPanelY - 8u) : 160u;
 
     if (m_Page == MenuPageMain)
     {
@@ -1272,7 +1541,7 @@ void CMenuManager::Render(C2DGraphics &Graphics)
 
     if (m_Page == MenuPageGames)
     {
-        RenderFrame(Graphics, "JOGOS - BIBLIOTECA ZIP");
+        RenderFrame(Graphics, "GAMES");
         RenderGamesPage(Graphics, nPanelX, nPanelY, nPanelW, nPanelH);
         return;
     }
@@ -1315,7 +1584,7 @@ void CMenuManager::Render(C2DGraphics &Graphics)
 
     if (m_Page == MenuPageSettings)
     {
-        RenderFrame(Graphics, "CONFIGURACOES");
+        RenderFrame(Graphics, "SETTINGS");
         RenderSettingsPage(Graphics, nPanelX, nPanelY, nPanelW, nPanelH);
         if (m_bRemapping)
             RenderRemapOverlay(Graphics, nPanelX, nPanelY, nPanelW, nPanelH);
