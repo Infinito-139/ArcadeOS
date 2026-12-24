@@ -51,6 +51,12 @@ public:
 
     unsigned GetDroppedEvents(void) const;
 
+    boolean GetGamePadAxisBounds(
+        unsigned char nDevice,
+        unsigned nAxis,
+        int *pMin,
+        int *pMax) const;
+
 private:
     void PushEvent(const TInputEvent *pEvent);
 

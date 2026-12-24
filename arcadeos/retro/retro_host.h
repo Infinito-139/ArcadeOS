@@ -1,0 +1,115 @@
+#ifndef _arcadeos_retro_host_h
+#define _arcadeos_retro_host_h
+
+#include <circle/2dgraphics.h>
+#include <circle/logger.h>
+#include <circle/timer.h>
+#include <circle/types.h>
+#include <circle/usb/usbhcidevice.h>
+
+#include "../audio/audiomanager.h"
+#include "../input/inputmanager.h"
+#include "libretro.h"
+
+#define RETRO_MAX_PORTS 2
+
+struct TRetroSessionStats
+{
+    unsigned nFramesRun;
+    unsigned nAudioFrames;
+    unsigned nFps;
+    unsigned nCoreUs;
+    unsigned nBlitUs;
+    unsigned nVsyncUs;
+    unsigned nCoreWidth;
+    unsigned nCoreHeight;
+    char CoreName[48];
+};
+
+// Callback invoked once per frame so CKernel can pump USB hotplug / LEDs.
+typedef void (*TRetroTickCallback)(void *pContext);
+
+class CRetroHost
+{
+public:
+    CRetroHost(
+        C2DGraphics *pGraphics,
+        CAudioManager *pAudio,
+        CInputManager *pInput,
+        CTimer *pTimer,
+        CLogger *pLogger);
+    ~CRetroHost(void);
+
+    boolean RunCore(
+        const retro_core_api *pCore,
+        const char *pGamePath,
+        TRetroTickCallback pTickCallback,
+        void *pTickContext,
+        TRetroSessionStats *pOutStats);
+
+    void RequestExit(void);
+
+    void SetSwapRB(boolean bSwapRB);
+    boolean GetSwapRB(void) const;
+
+    // Pushes live raw events from CInputManager into the P1/P2 joypad state matrix.
+    void SetPortIsKnownGamePad(unsigned nPort, boolean bIsKnown);
+    void HandleInputEvent(const TInputEvent *pEvent);
+
+private:
+    static int EnvCallback(unsigned cmd, void *data);
+    static void VideoCallback(const void *data, unsigned width, unsigned height, size_t pitch);
+    static void AudioSampleCallback(int16_t left, int16_t right);
+    static size_t AudioBatchCallback(const int16_t *data, size_t frames);
+    static void InputPollCallback(void);
+    static int16_t InputStateCallback(unsigned port, unsigned device, unsigned index, unsigned id);
+    static void LogCallback(enum retro_log_level level, const char *fmt, ...);
+
+    void ConvertAndBlitFrame(
+        const void *pData,
+        unsigned nWidth,
+        unsigned nHeight,
+        size_t nPitchBytes);
+    void DrawExitBarDirect(u8 *pPageBase, unsigned nPitchBytes, unsigned nDstW);
+    void ClearInputState(void);
+    boolean IsStartPressed(void) const;
+    boolean UpdateExitHold(unsigned nNowTicks);
+
+private:
+    C2DGraphics *m_pGraphics;
+    CAudioManager *m_pAudio;
+    CInputManager *m_pInput;
+    CTimer *m_pTimer;
+    CLogger *m_pLogger;
+
+    enum retro_pixel_format m_PixelFormat;
+    struct retro_system_av_info m_AVInfo;
+
+    volatile boolean m_bExitRequested;
+    boolean m_bEscapePressed;
+    boolean m_bStartHoldActive;
+    unsigned m_nStartHoldStartTicks;
+    unsigned m_nStartHoldMs;
+    unsigned m_nLastRawButton;
+    boolean m_bFrameSubmitted;
+    boolean m_bFBPage;
+    boolean m_bSwapRB;
+    boolean m_bExitBarWasDrawn;
+    unsigned m_nLastWidth;
+    unsigned m_nLastHeight;
+    unsigned m_nLastBlitUs;
+    unsigned m_nCurrentFps;
+    unsigned m_nAudioFramesTotal;
+
+    // 16-bit bitmask indexed by RETRO_DEVICE_ID_JOYPAD_* for P1 and P2.
+    boolean m_bPortKnownGamePad[RETRO_MAX_PORTS];
+    u16 m_PadState[RETRO_MAX_PORTS];
+    u16 m_KeyPadState;
+    u16 m_AxisPadState[RETRO_MAX_PORTS];
+    int m_AxisDirX[RETRO_MAX_PORTS];
+    int m_AxisDirY[RETRO_MAX_PORTS];
+
+    static CRetroHost *s_pInstance;
+};
+
+#endif

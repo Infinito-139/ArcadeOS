@@ -2,9 +2,10 @@
 #define _kernel_h
 
 #include <circle/actled.h>
+#include <circle/cputhrottle.h>
 #include <circle/koptions.h>
 #include <circle/devicenameservice.h>
-#include <circle/screen.h>
+#include <circle/2dgraphics.h>
 #include <circle/serial.h>
 #include <circle/exceptionhandler.h>
 #include <circle/interrupt.h>
@@ -16,10 +17,16 @@
 #include <circle/usb/usbgamepad.h>
 #include <circle/types.h>
 #include <SDCard/emmc.h>
+#ifdef ARCADEOS_HAS_MAME2003PLUS
+#include <wrap_fatfs.h>
+#else
 #include <fatfs/ff.h>
+#endif
 
+#include "audio/audiomanager.h"
 #include "input/inputmanager.h"
 #include "menu/menumanager.h"
+#include "retro/retro_host.h"
 #include "zipreader.h"
 
 #define MAX_GAMEPADS 2
@@ -67,50 +74,68 @@ private:
         char Message[LOG_MAX_MESSAGE];
     };
 
+    static boolean VerifyZipArchiveCallback(
+        void *pContext,
+        unsigned nFileIndex,
+        TZipVerifyResult *pResult);
+
+    static void LaunchTestCoreCallback(void *pContext);
+    static void LaunchGameCallback(void *pContext, unsigned nFileIndex);
+    static void RetroTickCallback(void *pContext);
+
+    void PollUSBDevices(void);
     void ProcessInputEvents(void);
+    void LaunchTestCore(void);
+    void LaunchGame(unsigned nFileIndex);
+    boolean IsGamePadRegistered(CUSBGamePadDevice *pGamePad) const;
+    boolean VerifyZipArchive(unsigned nFileIndex, TZipVerifyResult *pResult);
     boolean UpdateDiagnostics(void);
-    void RenderDiagnostics(void);
+    void RenderDiagnosticsPanel(void);
+    void RenderFullFrame(void);
+    void RenderBootScreen(const char *pStatus, const char *pDetail);
     void ListRootDirectory(void);
     void ScanDirectory(
         const char *pPath,
         unsigned nDepth,
         unsigned *pTotal,
         unsigned *pDirectories,
-        unsigned *pZipFiles,
-        unsigned *pDisplayed,
-        unsigned nMaxVisible);
+        unsigned *pZipFiles);
 
 private:
-    // Não alterar a ordem dos membros do Circle.
+    // Nao alterar a ordem dos membros do Circle.
     CActLED m_ActLED;
     CKernelOptions m_Options;
     CDeviceNameService m_DeviceNameService;
-    CScreenDevice m_Screen;
+    C2DGraphics m_Graphics;
     CSerialDevice m_Serial;
     CExceptionHandler m_ExceptionHandler;
     CInterruptSystem m_Interrupt;
     CTimer m_Timer;
     CLogger m_Logger;
+    CCPUThrottle m_CPUThrottle;
     CNullDevice m_NullDevice;
     CUSBHCIDevice m_USBHCI;
     CEMMCDevice m_EMMC;
     FATFS m_FileSystem;
 
-    CUSBKeyboardDevice * volatile m_pKeyboard;
+    CAudioManager m_Audio;
 
+    CUSBKeyboardDevice * volatile m_pKeyboard;
     CUSBGamePadDevice * volatile m_pGamePad[MAX_GAMEPADS];
 
     CInputManager m_InputManager;
-
+    CInputActionMapper m_ActionMapper;
+    CRetroHost m_RetroHost;
     CMenuManager m_Menu;
 
     TDiagnosticLine m_DiagnosticLines[5];
     unsigned m_nDiagnosticCount;
+    unsigned m_nLastDroppedEvents;
     boolean m_bZipInspected;
-    boolean m_bZipValid;
+    unsigned m_nValidZipFiles;
+    unsigned m_nInvalidZipFiles;
     unsigned m_nZipEntries;
-
-
+    boolean m_bScreenDirty;
 
     volatile TShutdownMode m_ShutdownMode;
 

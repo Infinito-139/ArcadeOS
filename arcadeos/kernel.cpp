@@ -1,33 +1,108 @@
 #include "kernel.h"
+#include "retro/mame2003plus_core.h"
+#include "retro/test_core.h"
+#include "video/ui_palette.h"
 #include "zipreader.h"
 
+#include <circle/bcmpropertytags.h>
 #include <circle/string.h>
 #include <circle/util.h>
+#include <string.h>
 #include <assert.h>
 
 static const char FromKernel[] = "ArcadeOS";
 
+static const unsigned SCAN_MAX_ENTRIES = 128;
+static const unsigned SCAN_MAX_DEPTH = 3;
+static const unsigned SCAN_PATH_SIZE = 512;
+
 CKernel *CKernel::s_pThis = 0;
 
 static TZipInventory s_ZipInventory;
+static char s_ScanDirPaths[SCAN_MAX_DEPTH + 1][SCAN_PATH_SIZE];
+static char s_ScanZipPath[SCAN_PATH_SIZE];
+static FILINFO s_ScanFileInfo;
 
-static boolean ZipTextEquals(const char *pLeft, const char *pRight)
+static void AppendStr(char *pDest, unsigned nDestSize, const char *pText)
 {
-    if (pLeft == 0 || pRight == 0)
-        return FALSE;
+    if (pDest == 0 || nDestSize == 0 || pText == 0)
+        return;
 
-    while (*pLeft != '\0' && *pRight != '\0')
-    {
-        if (*pLeft != *pRight)
-            return FALSE;
-
-        pLeft++;
-        pRight++;
-    }
-
-    return *pLeft == *pRight;
+    unsigned nLen = strlen(pDest);
+    for (unsigned i = 0; pText[i] != '\0' && nLen + 1 < nDestSize; i++)
+        pDest[nLen++] = pText[i];
+    pDest[nLen] = '\0';
 }
 
+static void AppendUint(char *pDest, unsigned nDestSize, unsigned nValue)
+{
+    char Digits[16];
+    unsigned nDigits = 0;
+    do
+    {
+        Digits[nDigits++] = '0' + (char) (nValue % 10u);
+        nValue /= 10u;
+    }
+    while (nValue != 0 && nDigits < sizeof(Digits));
+
+    char Text[17];
+    unsigned nOut = 0;
+    while (nDigits > 0)
+        Text[nOut++] = Digits[--nDigits];
+    Text[nOut] = '\0';
+    AppendStr(pDest, nDestSize, Text);
+}
+
+static boolean JoinPath(
+    char *pDest,
+    unsigned nDestSize,
+    const char *pDir,
+    const char *pName)
+{
+    if (pDest == 0 || nDestSize == 0 || pDir == 0 || pName == 0)
+        return FALSE;
+
+    unsigned nLength = 0;
+
+    while (pDir[nLength] != '\0')
+    {
+        if (nLength >= nDestSize - 1)
+        {
+            pDest[0] = '\0';
+            return FALSE;
+        }
+
+        pDest[nLength] = pDir[nLength];
+        nLength++;
+    }
+
+    if (nLength > 0 && pDest[nLength - 1] != '/')
+    {
+        if (nLength >= nDestSize - 1)
+        {
+            pDest[0] = '\0';
+            return FALSE;
+        }
+
+        pDest[nLength++] = '/';
+    }
+
+    for (unsigned i = 0; pName[i] != '\0'; i++)
+    {
+        if (nLength >= nDestSize - 1)
+        {
+            pDest[0] = '\0';
+            return FALSE;
+        }
+
+        pDest[nLength++] = pName[i];
+    }
+
+    pDest[nLength] = '\0';
+    return TRUE;
+}
+
+#ifdef ARCADEOS_SELFTEST
 struct TZipTestContext
 {
     unsigned nBytes;
@@ -41,14 +116,12 @@ static boolean CountZipData(
     if (pContext == 0 || (nSize > 0 && pData == 0))
         return FALSE;
 
-    TZipTestContext *pTest =
-        (TZipTestContext *) pContext;
+    TZipTestContext *pTest = (TZipTestContext *) pContext;
 
     if (nSize > 0xFFFFFFFFu - pTest->nBytes)
         return FALSE;
 
     pTest->nBytes += nSize;
-
     return TRUE;
 }
 
@@ -61,9 +134,9 @@ static void RunStoredZipExtractionTest(CLogger *pLogger)
 
     for (unsigned i = 0; i < s_ZipInventory.nFileCount; i++)
     {
-        if (ZipTextEquals(
+        if (strcmp(
                 s_ZipInventory.Files[i].Path,
-                "SD:/roms/stored-test.zip"))
+                "SD:/roms/stored-test.zip") == 0)
         {
             FileIndex = i;
             break;
@@ -72,11 +145,7 @@ static void RunStoredZipExtractionTest(CLogger *pLogger)
 
     if (FileIndex >= s_ZipInventory.nFileCount)
     {
-        pLogger->Write(
-            FromKernel,
-            LogWarning,
-            "ZIP STORED TEST: archive not found");
-
+        pLogger->Write(FromKernel, LogWarning, "ZIP STORED TEST: archive not found");
         return;
     }
 
@@ -84,11 +153,9 @@ static void RunStoredZipExtractionTest(CLogger *pLogger)
 
     for (unsigned i = 0; i < s_ZipInventory.nEntryCount; i++)
     {
-        const TZipEntryRecord *pEntry =
-            &s_ZipInventory.Entries[i];
-
+        const TZipEntryRecord *pEntry = &s_ZipInventory.Entries[i];
         if (pEntry->nFileIndex == FileIndex
-            && ZipTextEquals(pEntry->Name, "stored-test.txt"))
+            && strcmp(pEntry->Name, "stored-test.txt") == 0)
         {
             EntryIndex = i;
             break;
@@ -97,30 +164,18 @@ static void RunStoredZipExtractionTest(CLogger *pLogger)
 
     if (EntryIndex >= s_ZipInventory.nEntryCount)
     {
-        pLogger->Write(
-            FromKernel,
-            LogWarning,
-            "ZIP STORED TEST: entry not found");
-
+        pLogger->Write(FromKernel, LogWarning, "ZIP STORED TEST: entry not found");
         return;
     }
 
-    const TZipEntryRecord *pEntry =
-        &s_ZipInventory.Entries[EntryIndex];
-
-    if (pEntry->UncompressedSize != 72
-        || pEntry->CRC32 != 0xEE6439F7)
+    const TZipEntryRecord *pEntry = &s_ZipInventory.Entries[EntryIndex];
+    if (pEntry->UncompressedSize != 72 || pEntry->CRC32 != 0xEE6439F7)
     {
-        pLogger->Write(
-            FromKernel,
-            LogWarning,
-            "ZIP STORED TEST: unexpected metadata");
-
+        pLogger->Write(FromKernel, LogWarning, "ZIP STORED TEST: unexpected metadata");
         return;
     }
 
     CZipReader ZipReader(pLogger);
-
     TZipTestContext Context;
     Context.nBytes = 0;
 
@@ -147,19 +202,26 @@ static void RunStoredZipExtractionTest(CLogger *pLogger)
             Context.nBytes);
     }
 }
+#endif // ARCADEOS_SELFTEST
 
 CKernel::CKernel(void)
 :
-    m_Screen(m_Options.GetWidth(), m_Options.GetHeight()),
+    m_Graphics(m_Options.GetWidth(), m_Options.GetHeight(), TRUE),
     m_Timer(&m_Interrupt),
     m_Logger(m_Options.GetLogLevel(), &m_Timer),
+    m_CPUThrottle(CPUSpeedMaximum),
     m_USBHCI(&m_Interrupt, &m_Timer, TRUE),
     m_EMMC(&m_Interrupt, &m_Timer, &m_ActLED),
+    m_Audio(&m_Interrupt, &m_Timer, &m_Logger),
     m_pKeyboard(0),
+    m_RetroHost(&m_Graphics, &m_Audio, &m_InputManager, &m_Timer, &m_Logger),
     m_nDiagnosticCount(0),
+    m_nLastDroppedEvents(0),
     m_bZipInspected(FALSE),
-    m_bZipValid(FALSE),
+    m_nValidZipFiles(0),
+    m_nInvalidZipFiles(0),
     m_nZipEntries(0),
+    m_bScreenDirty(TRUE),
     m_ShutdownMode(ShutdownNone)
 {
     s_pThis = this;
@@ -186,7 +248,16 @@ boolean CKernel::Initialize(void)
     boolean bOK = TRUE;
 
     if (bOK)
-        bOK = m_Screen.Initialize();
+        bOK = m_Graphics.Initialize();
+
+    if (bOK)
+    {
+        // Force explicit RGB pixel order on VideoCore IV (0=BGR, 1=RGB).
+        CBcmPropertyTags Tags;
+        TPropertyTagSimple PixelOrder;
+        PixelOrder.nValue = 1;
+        Tags.GetTag(0x00048006u /* PROPTAG_SET_PIXEL_ORDER */, &PixelOrder, sizeof(PixelOrder));
+    }
 
     if (bOK)
         bOK = m_Logger.Initialize(&m_NullDevice);
@@ -200,38 +271,85 @@ boolean CKernel::Initialize(void)
     if (bOK)
         bOK = m_USBHCI.Initialize();
 
+    if (bOK)
+    {
+        // Audio falha graciosamente caso o monitor nao aceite HDMI audio;
+        // usuario pode alternar para PWM (P2) em CONFIGURACOES.
+        m_Audio.Initialize(AudioOutputHDMI);
+    }
+
     return bOK;
+}
+
+void CKernel::RenderBootScreen(const char *pStatus, const char *pDetail)
+{
+    unsigned nW = m_Graphics.GetWidth();
+    unsigned nH = m_Graphics.GetHeight();
+
+    m_Graphics.ClearScreen(UI_COLOR_BG);
+
+    unsigned nCardW = (nW > 80) ? (nW - 80) : nW;
+    unsigned nCardH = 140;
+    unsigned nCardX = (nW - nCardW) / 2;
+    unsigned nCardY = (nH - nCardH) / 2;
+
+    m_Graphics.DrawRect(nCardX, nCardY, nCardW, nCardH, UI_COLOR_PANEL);
+    m_Graphics.DrawRectOutline(nCardX, nCardY, nCardW, nCardH, UI_COLOR_ACCENT);
+
+    m_Graphics.DrawText(
+        nW / 2,
+        nCardY + 26,
+        UI_COLOR_ACCENT,
+        "ARCADE OS",
+        C2DGraphics::AlignCenter);
+    m_Graphics.DrawText(
+        nW / 2,
+        nCardY + 52,
+        UI_COLOR_TEXT_DIM,
+        "Bare-Metal Arcade System | RPi 3B ARM32 | mame2003-plus",
+        C2DGraphics::AlignCenter);
+
+    m_Graphics.DrawRect(nCardX + 32, nCardY + 80, nCardW - 64, 2, UI_COLOR_BORDER);
+
+    m_Graphics.DrawText(
+        nW / 2,
+        nCardY + 94,
+        UI_COLOR_AMBER,
+        pStatus,
+        C2DGraphics::AlignCenter);
+
+    if (pDetail != 0 && pDetail[0] != '\0')
+    {
+        m_Graphics.DrawText(
+            nW / 2,
+            nCardY + 114,
+            UI_COLOR_TEXT_DIM,
+            pDetail,
+            C2DGraphics::AlignCenter);
+    }
+
+    m_Graphics.UpdateDisplay();
 }
 
 TShutdownMode CKernel::Run(void)
 {
-    const char StartupText[] =
-        "\033[2J\033[H"
-        "========================================\n"
-        "             ARCADE OS\n"
-        "========================================\n"
-        "\n"
-        "       CHECKING SD CARD...\n"
-        "\n";
-
-    m_Screen.Write(StartupText, sizeof(StartupText) - 1);
+    RenderBootScreen("INICIALIZANDO HARDWARE...", "Verificando cartao SD e arquivos ZIP");
 
     m_Logger.Write(
         FromKernel,
         LogNotice,
-        "ArcadeOS started successfully");
+        "CPU: %u MHz (max %u MHz) | %u C",
+        m_CPUThrottle.GetClockRate() / 1000000u,
+        m_CPUThrottle.GetMaxClockRate() / 1000000u,
+        m_CPUThrottle.GetTemperature());
 
-    m_Logger.Write(
-        FromKernel,
-        LogNotice,
-        "Initializing SD card");
+    m_Logger.Write(FromKernel, LogNotice, "ArcadeOS started (RGB565 double-buffer)");
 
     if (!m_EMMC.Initialize())
     {
-        m_Logger.Write(
-            FromKernel,
-            LogWarning,
-            "SD card initialization failed");
+        m_Logger.Write(FromKernel, LogWarning, "SD card initialization failed");
+        RenderBootScreen("CARTAO SD NAO DETECTADO", "Iniciando menu principal");
+        m_Timer.MsDelay(1000);
     }
     else
     {
@@ -239,14 +357,18 @@ TShutdownMode CKernel::Run(void)
 
         if (Result == FR_OK)
         {
-            m_Logger.Write(
-                FromKernel,
-                LogNotice,
-                "FAT filesystem mounted on SD:");
+            m_Logger.Write(FromKernel, LogNotice, "FAT filesystem mounted on SD:");
+
+#ifdef ARCADEOS_HAS_MAME2003PLUS
+            f_mkdir("SD:/system");
+            f_mkdir("SD:/saves");
+#endif
 
             ListRootDirectory();
 
+#ifdef ARCADEOS_SELFTEST
             RunStoredZipExtractionTest(&m_Logger);
+#endif
         }
         else
         {
@@ -255,144 +377,202 @@ TShutdownMode CKernel::Run(void)
                 LogError,
                 "FAT mount failed: error %d",
                 (int) Result);
+            RenderBootScreen("ERRO AO MONTAR FAT", "Verifique o formato FAT32 do SD");
+            m_Timer.MsDelay(1200);
         }
     }
 
-    m_Timer.MsDelay(5000);
+    m_Menu.SetZipInventory(&s_ZipInventory);
+    m_Menu.SetZipVerifyCallback(VerifyZipArchiveCallback, this);
+    m_Menu.SetAudioManager(&m_Audio);
+    m_Menu.SetRetroHost(&m_RetroHost);
+    m_Menu.SetLaunchTestCoreCallback(LaunchTestCoreCallback, this);
+#ifdef ARCADEOS_HAS_MAME2003PLUS
+    m_Menu.SetLaunchGameCallback(LaunchGameCallback, this);
+#endif
 
-    const char ScreenText[] =
-        "\033[2J\033[H"
-        "\n\n"
-        "========================================\n"
-        "              ARCADE OS                 \n"
-        "========================================\n"
-        "\n"
-        "       BARE METAL ARCADE SYSTEM          \n"
-        "\n"
-        "       Raspberry Pi 3 Model B            \n"
-        "\n"
-        "----------------------------------------\n"
-        "       HARDWARE INITIALIZATION           \n"
-        "----------------------------------------\n"
-        "\n"
-        "       VIDEO .............. OK           \n"
-        "       KERNEL ............. OK           \n"
-        "       CIRCLE ............. OK           \n"
-        "       USB ................ OK           \n"
-        "       SD/FAT ............. CHECK LOG    \n"
-        "\n"
-        "----------------------------------------\n"
-        "       INPUT MANAGER TEST               \n"
-        "----------------------------------------\n"
-        "\n"
-        "       Keyboard: connect USB keyboard    \n"
-        "       Gamepads: up to 2 USB devices     \n"
-        "\n"
-        "       INPUT EVENTS:                     \n"
-        "\n";
-
-    m_Screen.Write(ScreenText, sizeof(ScreenText) - 1);
-
-    m_Menu.Render(m_Screen);
     UpdateDiagnostics();
-    RenderDiagnostics();
+    m_bScreenDirty = TRUE;
 
-    for (unsigned nCount = 0;
-         m_ShutdownMode == ShutdownNone;
-         nCount++)
+    while (m_ShutdownMode == ShutdownNone)
     {
-        // Atualiza a árvore USB.
-        boolean bUpdated = m_USBHCI.UpdatePlugAndPlay();
+        PollUSBDevices();
 
-        // Detecta o teclado.
-        if (bUpdated && m_pKeyboard == 0)
-        {
-            m_pKeyboard =
-                (CUSBKeyboardDevice *)
-                m_DeviceNameService.GetDevice("ukbd1", FALSE);
+        boolean bWasTonePlaying = m_Audio.IsTonePlaying();
+        m_Audio.Update();
+        if (bWasTonePlaying && !m_Audio.IsTonePlaying())
+            m_bScreenDirty = TRUE;
 
-            if (m_pKeyboard != 0)
-            {
-                m_pKeyboard->RegisterRemovedHandler(
-                    KeyboardRemovedHandler);
-
-                m_pKeyboard->RegisterShutdownHandler(
-                    ShutdownHandler);
-
-                m_pKeyboard->RegisterKeyStatusHandlerRaw(
-                    KeyboardRawHandler,
-                    FALSE,
-                    this);
-
-                m_Logger.Write(
-                    FromKernel,
-                    LogNotice,
-                    "USB keyboard detected");
-            }
-        }
-
-        // Detecta até dois gamepads.
-        if (bUpdated)
-        {
-            for (unsigned i = 0; i < MAX_GAMEPADS; i++)
-            {
-                if (m_pGamePad[i] != 0)
-                {
-                    continue;
-                }
-
-                m_pGamePad[i] =
-                    (CUSBGamePadDevice *)
-                    m_DeviceNameService.GetDevice(
-                        "upad",
-                        i + 1,
-                        FALSE);
-
-                if (m_pGamePad[i] == 0)
-                {
-                    continue;
-                }
-
-                const TGamePadState *pState =
-                    m_pGamePad[i]->GetInitialState();
-
-                if (pState != 0)
-                {
-                    m_InputManager.GamePadConnected(i, pState);
-                }
-
-                m_pGamePad[i]->RegisterRemovedHandler(
-                    GamePadRemovedHandler,
-                    this);
-
-                m_pGamePad[i]->RegisterStatusHandler(
-                    GamePadStatusHandler);
-
-                m_Logger.Write(
-                    FromKernel,
-                    LogNotice,
-                    "USB gamepad detected");
-            }
-        }
-
-        // Atualiza LEDs do teclado.
-        if (m_pKeyboard != 0)
-        {
-            m_pKeyboard->UpdateLEDs();
-        }
-
-        // Processa eventos fora dos callbacks USB.
         ProcessInputEvents();
 
         if (UpdateDiagnostics())
-            RenderDiagnostics();
+            m_bScreenDirty = TRUE;
 
-        m_Screen.Rotor(0, nCount);
-
-        m_Timer.MsDelay(10);
+        if (m_bScreenDirty)
+        {
+            RenderFullFrame();
+            m_bScreenDirty = FALSE;
+        }
+        else
+        {
+            m_Timer.MsDelay(2);
+        }
     }
 
+    m_Audio.Shutdown();
     return m_ShutdownMode;
+}
+
+void CKernel::PollUSBDevices(void)
+{
+    boolean bUpdated = m_USBHCI.UpdatePlugAndPlay();
+
+    if (bUpdated && m_pKeyboard == 0)
+    {
+        m_pKeyboard =
+            (CUSBKeyboardDevice *)
+            m_DeviceNameService.GetDevice("ukbd1", FALSE);
+
+        if (m_pKeyboard != 0)
+        {
+            m_pKeyboard->RegisterRemovedHandler(KeyboardRemovedHandler, this);
+            m_pKeyboard->RegisterShutdownHandler(ShutdownHandler);
+            // bMixedMode = TRUE mantem Ctrl+Alt+Del e UpdateLEDs() ativos.
+            m_pKeyboard->RegisterKeyStatusHandlerRaw(KeyboardRawHandler, TRUE, this);
+            m_Logger.Write(FromKernel, LogNotice, "USB keyboard detected");
+        }
+    }
+
+    if (bUpdated)
+    {
+        for (unsigned i = 0; i < MAX_GAMEPADS; i++)
+        {
+            if (m_pGamePad[i] != 0)
+                continue;
+
+            CUSBGamePadDevice *pGamePad =
+                (CUSBGamePadDevice *)
+                m_DeviceNameService.GetDevice("upad", i + 1, FALSE);
+
+            if (pGamePad == 0 || IsGamePadRegistered(pGamePad))
+                continue;
+
+            m_pGamePad[i] = pGamePad;
+
+            const TGamePadState *pState = m_pGamePad[i]->GetInitialState();
+            if (pState != 0)
+                m_InputManager.GamePadConnected(i, pState);
+
+            m_pGamePad[i]->RegisterRemovedHandler(GamePadRemovedHandler, this);
+            m_pGamePad[i]->RegisterStatusHandler(GamePadStatusHandler);
+            m_RetroHost.SetPortIsKnownGamePad(
+                i,
+                (m_pGamePad[i]->GetProperties() & GamePadPropertyIsKnown) != 0);
+
+            m_Logger.Write(FromKernel, LogNotice, "USB gamepad detected");
+        }
+    }
+
+    if (m_pKeyboard != 0)
+        m_pKeyboard->UpdateLEDs();
+
+    m_CPUThrottle.Update();
+}
+
+void CKernel::LaunchTestCoreCallback(void *pContext)
+{
+    CKernel *pThis = (CKernel *) pContext;
+    if (pThis != 0)
+        pThis->LaunchTestCore();
+}
+
+void CKernel::LaunchGameCallback(void *pContext, unsigned nFileIndex)
+{
+    CKernel *pThis = (CKernel *) pContext;
+    if (pThis != 0)
+        pThis->LaunchGame(nFileIndex);
+}
+
+void CKernel::LaunchGame(unsigned nFileIndex)
+{
+#ifdef ARCADEOS_HAS_MAME2003PLUS
+    if (nFileIndex >= s_ZipInventory.nFileCount)
+        return;
+
+    ResetMame2003PlusJitPool();
+    const char *pPath = s_ZipInventory.Files[nFileIndex].Path;
+    RenderBootScreen("CARREGANDO MAME2003-PLUS...", pPath);
+
+    TRetroSessionStats Stats;
+    boolean bOK = m_RetroHost.RunCore(
+        GetMame2003PlusCoreAPI(),
+        pPath,
+        RetroTickCallback,
+        this,
+        &Stats);
+
+    if (bOK)
+    {
+        m_Logger.Write(
+            FromKernel,
+            LogNotice,
+            "MAME: %uFPS c:%u b:%u v:%u %uMHz",
+            Stats.nFps,
+            Stats.nCoreUs,
+            Stats.nBlitUs,
+            Stats.nVsyncUs,
+            m_CPUThrottle.GetClockRate() / 1000000u);
+    }
+    else
+    {
+        m_Logger.Write(FromKernel, LogError, "MAME load failed: %s", pPath);
+    }
+
+    m_bScreenDirty = TRUE;
+#else
+    (void) nFileIndex;
+#endif
+}
+
+void CKernel::RetroTickCallback(void *pContext)
+{
+    CKernel *pThis = (CKernel *) pContext;
+    if (pThis == 0)
+        return;
+
+    static unsigned s_nPollDiv = 0;
+    if ((++s_nPollDiv % 15u) == 0)
+        pThis->PollUSBDevices();
+
+    TInputEvent Event;
+    while (pThis->m_InputManager.GetNextEvent(&Event))
+    {
+        pThis->m_RetroHost.HandleInputEvent(&Event);
+    }
+
+    if (pThis->m_ShutdownMode != ShutdownNone)
+        pThis->m_RetroHost.RequestExit();
+}
+
+void CKernel::LaunchTestCore(void)
+{
+    TRetroSessionStats Stats;
+    m_RetroHost.RunCore(
+        GetRetroTestCoreAPI(),
+        "",
+        RetroTickCallback,
+        this,
+        &Stats);
+
+    m_Logger.Write(
+        FromKernel,
+        LogNotice,
+        "TestCore: %u frames, %u FPS, %u audio",
+        Stats.nFramesRun,
+        Stats.nFps,
+        Stats.nAudioFrames);
+
+    m_bScreenDirty = TRUE;
 }
 
 void CKernel::KeyboardRawHandler(
@@ -401,15 +581,10 @@ void CKernel::KeyboardRawHandler(
     void *pArg)
 {
     CKernel *pThis = (CKernel *) pArg;
-
     if (pThis == 0)
-    {
         return;
-    }
 
-    pThis->m_InputManager.KeyboardStatus(
-        ucModifiers,
-        RawKeys);
+    pThis->m_InputManager.KeyboardStatus(ucModifiers, RawKeys);
 }
 
 void CKernel::GamePadStatusHandler(
@@ -417,13 +592,9 @@ void CKernel::GamePadStatusHandler(
     const TGamePadState *pState)
 {
     if (s_pThis == 0 || pState == 0)
-    {
         return;
-    }
 
-    s_pThis->m_InputManager.GamePadStatus(
-        nDeviceIndex,
-        pState);
+    s_pThis->m_InputManager.GamePadStatus(nDeviceIndex, pState);
 }
 
 void CKernel::GamePadRemovedHandler(
@@ -431,25 +602,16 @@ void CKernel::GamePadRemovedHandler(
     void *pContext)
 {
     CKernel *pThis = (CKernel *) pContext;
-
     if (pThis == 0)
-    {
         return;
-    }
 
     for (unsigned i = 0; i < MAX_GAMEPADS; i++)
     {
         if (pThis->m_pGamePad[i] == (CUSBGamePadDevice *) pDevice)
         {
             pThis->m_InputManager.GamePadDisconnected(i);
-
             pThis->m_pGamePad[i] = 0;
-
-            CLogger::Get()->Write(
-                FromKernel,
-                LogNotice,
-                "USB gamepad removed");
-
+            CLogger::Get()->Write(FromKernel, LogNotice, "USB gamepad removed");
             break;
         }
     }
@@ -459,31 +621,40 @@ void CKernel::KeyboardRemovedHandler(
     CDevice *pDevice,
     void *pContext)
 {
-    if (s_pThis == 0)
-    {
+    CKernel *pThis = (CKernel *) pContext;
+    if (pThis == 0)
+        pThis = s_pThis;
+
+    if (pThis == 0 || pThis->m_pKeyboard != (CUSBKeyboardDevice *) pDevice)
         return;
+
+    pThis->m_pKeyboard = 0;
+    CLogger::Get()->Write(FromKernel, LogNotice, "USB keyboard removed");
+}
+
+boolean CKernel::IsGamePadRegistered(CUSBGamePadDevice *pGamePad) const
+{
+    if (pGamePad == 0)
+        return FALSE;
+
+    for (unsigned i = 0; i < MAX_GAMEPADS; i++)
+    {
+        if (m_pGamePad[i] == pGamePad)
+            return TRUE;
     }
 
-    s_pThis->m_pKeyboard = 0;
-
-    CLogger::Get()->Write(
-        FromKernel,
-        LogNotice,
-        "USB keyboard removed");
+    return FALSE;
 }
 
 void CKernel::ShutdownHandler(void)
 {
     if (s_pThis != 0)
-    {
         s_pThis->m_ShutdownMode = ShutdownReboot;
-    }
 }
 
 static boolean IsZipFile(const char *pName)
 {
     const char *pDot = 0;
-
     for (unsigned i = 0; pName[i] != '\0'; i++)
     {
         if (pName[i] == '.')
@@ -505,26 +676,7 @@ static boolean IsZipFile(const char *pName)
     if (b >= 'A' && b <= 'Z') b += 'a' - 'A';
     if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
 
-    return a == 'z' && b == 'i' && c == 'p' && pDot[4] == '\0';
-}
-
-static void WriteUnsigned(CScreenDevice *pScreen, FSIZE_t nValue)
-{
-    char Digits[24];
-    unsigned nDigits = 0;
-
-    do
-    {
-        Digits[nDigits++] = '0' + (unsigned) (nValue % 10);
-        nValue /= 10;
-    }
-    while (nValue != 0 && nDigits < sizeof(Digits));
-
-    while (nDigits > 0)
-    {
-        nDigits--;
-        pScreen->Write(&Digits[nDigits], 1);
-    }
+    return a == 'z' && b == 'i' && c == 'p';
 }
 
 void CKernel::ScanDirectory(
@@ -532,49 +684,39 @@ void CKernel::ScanDirectory(
     unsigned nDepth,
     unsigned *pTotal,
     unsigned *pDirectories,
-    unsigned *pZipFiles,
-    unsigned *pDisplayed,
-    unsigned nMaxVisible)
+    unsigned *pZipFiles)
 {
-    const unsigned MAX_ENTRIES = 128;
-    const unsigned MAX_DEPTH = 3;
-    const unsigned PATH_SIZE = 512;
-
-    if (nDepth > MAX_DEPTH || *pTotal >= MAX_ENTRIES)
+    if (nDepth > SCAN_MAX_DEPTH || *pTotal >= SCAN_MAX_ENTRIES)
         return;
 
+#ifdef ARCADEOS_HAS_MAME2003PLUS
+    FATFS_DIR Directory;
+#else
     DIR Directory;
-    FILINFO FileInfo;
-
+#endif
     FRESULT Result = f_opendir(&Directory, pPath);
 
     if (Result != FR_OK)
     {
-        m_Logger.Write(
-            FromKernel,
-            LogWarning,
-            "Cannot open directory: error %d",
-            (int) Result);
+        m_Logger.Write(FromKernel, LogWarning, "Cannot open directory: error %d", (int) Result);
         return;
     }
 
-    while (*pTotal < MAX_ENTRIES)
+    while (*pTotal < SCAN_MAX_ENTRIES)
     {
-        Result = f_readdir(&Directory, &FileInfo);
-
-        if (Result != FR_OK || FileInfo.fname[0] == '\0')
+        Result = f_readdir(&Directory, &s_ScanFileInfo);
+        if (Result != FR_OK || s_ScanFileInfo.fname[0] == '\0')
             break;
 
-        if (FileInfo.fname[0] == '.' &&
-            (FileInfo.fname[1] == '\0' ||
-             (FileInfo.fname[1] == '.' &&
-              FileInfo.fname[2] == '\0')))
+        if (s_ScanFileInfo.fname[0] == '.' &&
+            (s_ScanFileInfo.fname[1] == '\0' ||
+             (s_ScanFileInfo.fname[1] == '.' && s_ScanFileInfo.fname[2] == '\0')))
             continue;
 
         (*pTotal)++;
 
-        boolean bIsDirectory = (FileInfo.fattrib & AM_DIR) != 0;
-        boolean bIsZip = !bIsDirectory && IsZipFile(FileInfo.fname);
+        boolean bIsDirectory = (s_ScanFileInfo.fattrib & AM_DIR) != 0;
+        boolean bIsZip = !bIsDirectory && IsZipFile(s_ScanFileInfo.fname);
 
         if (bIsDirectory)
             (*pDirectories)++;
@@ -583,177 +725,61 @@ void CKernel::ScanDirectory(
         {
             (*pZipFiles)++;
 
-            const unsigned ZIP_PATH_SIZE = 512;
-            char ZipPath[ZIP_PATH_SIZE];
-            unsigned PathLength = 0;
-            boolean bPathValid = TRUE;
-
-            while (pPath[PathLength] != '\0')
+            if (JoinPath(s_ScanZipPath, sizeof(s_ScanZipPath), pPath, s_ScanFileInfo.fname))
             {
-                if (PathLength >= ZIP_PATH_SIZE - 1)
-                {
-                    bPathValid = FALSE;
-                    break;
-                }
-
-                ZipPath[PathLength] = pPath[PathLength];
-                PathLength++;
-            }
-
-            if (bPathValid &&
-                PathLength > 0 &&
-                ZipPath[PathLength - 1] != '/')
-            {
-                if (PathLength >= ZIP_PATH_SIZE - 1)
-                    bPathValid = FALSE;
-                else
-                    ZipPath[PathLength++] = '/';
-            }
-
-            for (unsigned i = 0;
-                 bPathValid && FileInfo.fname[i] != '\0';
-                 i++)
-            {
-                if (PathLength >= ZIP_PATH_SIZE - 1)
-                {
-                    bPathValid = FALSE;
-                    break;
-                }
-
-                ZipPath[PathLength++] = FileInfo.fname[i];
-            }
-
-            if (bPathValid)
-            {
-                ZipPath[PathLength] = '\0';
-
                 CZipReader ZipReader(&m_Logger);
-                m_nZipEntries = 0;
+                unsigned nEntries = 0;
 
-                if (s_ZipInventory.nFileCount <
-                    ZIP_INVENTORY_MAX_FILES)
+                if (s_ZipInventory.nFileCount < ZIP_INVENTORY_MAX_FILES)
                 {
-                    unsigned FileIndex =
-                        s_ZipInventory.nFileCount;
+                    unsigned FileIndex = s_ZipInventory.nFileCount;
 
-                    m_bZipValid = ZipReader.Inspect(
-                        ZipPath,
-                        &m_nZipEntries,
-                        &s_ZipInventory,
-                        FileIndex);
-
-                    s_ZipInventory.nFileCount++;
+                    if (ZipReader.Inspect(
+                            s_ScanZipPath,
+                            &nEntries,
+                            &s_ZipInventory,
+                            FileIndex))
+                    {
+                        s_ZipInventory.nFileCount++;
+                        m_nValidZipFiles++;
+                        m_nZipEntries += nEntries;
+                    }
+                    else
+                    {
+                        m_nInvalidZipFiles++;
+                    }
                 }
                 else
                 {
                     s_ZipInventory.bTruncated = TRUE;
-                    m_bZipValid = FALSE;
-
-                    m_Logger.Write(
-                        FromKernel,
-                        LogWarning,
-                        "ZIP inventory file capacity reached");
+                    m_nInvalidZipFiles++;
+                    m_Logger.Write(FromKernel, LogWarning, "ZIP inventory file capacity reached");
                 }
 
                 m_bZipInspected = TRUE;
             }
             else
             {
-                m_Logger.Write(
-                    FromKernel,
-                    LogWarning,
-                    "ZIP path too long: %s",
-                    FileInfo.fname);
+                m_nInvalidZipFiles++;
+                m_bZipInspected = TRUE;
+                m_Logger.Write(FromKernel, LogWarning, "ZIP path too long: %s", s_ScanFileInfo.fname);
             }
         }
 
-        if (*pDisplayed < nMaxVisible)
+        if (bIsDirectory && nDepth < SCAN_MAX_DEPTH && *pTotal < SCAN_MAX_ENTRIES)
         {
-            for (unsigned i = 0; i < nDepth * 2; i++)
-                m_Screen.Write(" ", 1);
-
-            const char *pPrefix =
-                bIsDirectory ? "DIR  " :
-                bIsZip ? "ZIP  " : "FILE ";
-
-            m_Screen.Write(pPrefix, 5);
-
-            unsigned nColumns = m_Screen.GetColumns();
-            unsigned nIndent = nDepth * 2 + 5;
-            unsigned nLimit = nColumns > nIndent
-                ? nColumns - nIndent : 1;
-
-            unsigned nLength = 0;
-
-            while (FileInfo.fname[nLength] != '\0' &&
-                   nLength < nLimit)
-                nLength++;
-
-            m_Screen.Write(FileInfo.fname, nLength);
-
-            if (bIsZip)
+            if (JoinPath(
+                    s_ScanDirPaths[nDepth + 1],
+                    sizeof(s_ScanDirPaths[nDepth + 1]),
+                    pPath,
+                    s_ScanFileInfo.fname))
             {
-                m_Screen.Write(" [", 2);
-                WriteUnsigned(&m_Screen, FileInfo.fsize);
-                m_Screen.Write(" bytes]", 7);
-            }
-
-            m_Screen.Write("\n", 1);
-            (*pDisplayed)++;
-        }
-
-        if (bIsDirectory && nDepth < MAX_DEPTH &&
-            *pTotal < MAX_ENTRIES)
-        {
-            char ChildPath[PATH_SIZE];
-            unsigned nLength = 0;
-            boolean bValid = TRUE;
-
-            while (pPath[nLength] != '\0')
-            {
-                if (nLength >= PATH_SIZE - 1)
-                {
-                    bValid = FALSE;
-                    break;
-                }
-
-                ChildPath[nLength] = pPath[nLength];
-                nLength++;
-            }
-
-            if (bValid && nLength > 0 &&
-                ChildPath[nLength - 1] != '/')
-            {
-                if (nLength >= PATH_SIZE - 1)
-                    bValid = FALSE;
-                else
-                    ChildPath[nLength++] = '/';
-            }
-
-            for (unsigned i = 0; bValid &&
-                 FileInfo.fname[i] != '\0'; i++)
-            {
-                if (nLength >= PATH_SIZE - 1)
-                {
-                    bValid = FALSE;
-                    break;
-                }
-
-                ChildPath[nLength++] = FileInfo.fname[i];
-            }
-
-            if (bValid && nLength < PATH_SIZE - 1)
-            {
-                ChildPath[nLength] = '\0';
-
                 ScanDirectory(
-                    ChildPath,
+                    s_ScanDirPaths[nDepth + 1],
                     nDepth + 1,
                     pTotal,
                     pDirectories,
-                    pZipFiles,
-                    pDisplayed,
-                    nMaxVisible);
+                    pZipFiles);
             }
         }
     }
@@ -763,69 +789,42 @@ void CKernel::ScanDirectory(
 
 void CKernel::ListRootDirectory(void)
 {
-    const char Header[] =
-        "\033[2J\033[H"
-        "========================================\n"
-        "       ARCADE OS - SD SCANNER\n"
-        "========================================\n"
-        "\n"
-        "SD CARD CONTENTS\n"
-        "----------------------------------------\n";
-
-    m_Screen.Write(Header, sizeof(Header) - 1);
+    RenderBootScreen("ESCANEANDO CARTAO SD...", "Procurando arquivos .zip");
 
     s_ZipInventory.nFileCount = 0;
     s_ZipInventory.nEntryCount = 0;
     s_ZipInventory.bTruncated = FALSE;
 
     m_bZipInspected = FALSE;
-    m_bZipValid = FALSE;
+    m_nValidZipFiles = 0;
+    m_nInvalidZipFiles = 0;
     m_nZipEntries = 0;
 
     unsigned nTotal = 0;
     unsigned nDirectories = 0;
     unsigned nZipFiles = 0;
-    unsigned nDisplayed = 0;
 
-    unsigned nRows = m_Screen.GetRows();
-    unsigned nMaxVisible = nRows > 12 ? nRows - 12 : 1;
-
-    ScanDirectory(
-        "SD:/",
-        0,
-        &nTotal,
-        &nDirectories,
-        &nZipFiles,
-        &nDisplayed,
-        nMaxVisible);
-
-    const char Footer[] =
-        "\n----------------------------------------\n"
-        "SCAN COMPLETED\n"
-        "Entries: ";
-
-    m_Screen.Write(Footer, sizeof(Footer) - 1);
-    WriteUnsigned(&m_Screen, nTotal);
-
-    m_Screen.Write("\nDirectories: ", 14);
-    WriteUnsigned(&m_Screen, nDirectories);
-
-    m_Screen.Write("\nZIP files: ", 12);
-    WriteUnsigned(&m_Screen, nZipFiles);
-
-    const char ReturnText[] =
-        "\nReturning to main menu in 5 seconds...\n";
-    m_Screen.Write(ReturnText, sizeof(ReturnText) - 1);
+    ScanDirectory("SD:/", 0, &nTotal, &nDirectories, &nZipFiles);
 
     m_Logger.Write(
         FromKernel,
         LogNotice,
-        "SD scan: %u entries, %u directories, %u ZIP files",
+        "SD scan: %u entries, %u dirs, %u ZIP (%u valid)",
         nTotal,
         nDirectories,
-        nZipFiles);
-}
+        nZipFiles,
+        m_nValidZipFiles);
 
+    char DetailBuf[80];
+    DetailBuf[0] = '\0';
+    AppendUint(DetailBuf, sizeof(DetailBuf), m_nValidZipFiles);
+    AppendStr(DetailBuf, sizeof(DetailBuf), " ZIP validos  |  ");
+    AppendUint(DetailBuf, sizeof(DetailBuf), m_nZipEntries);
+    AppendStr(DetailBuf, sizeof(DetailBuf), " entradas");
+
+    RenderBootScreen("SD PRONTO", DetailBuf);
+    m_Timer.MsDelay(700);
+}
 
 boolean CKernel::UpdateDiagnostics(void)
 {
@@ -854,12 +853,10 @@ boolean CKernel::UpdateDiagnostics(void)
             memmove(
                 &m_DiagnosticLines[1],
                 &m_DiagnosticLines[0],
-                (m_nDiagnosticCount - 1) *
-                    sizeof(m_DiagnosticLines[0]));
+                (m_nDiagnosticCount - 1) * sizeof(m_DiagnosticLines[0]));
         }
 
         TDiagnosticLine *pLine = &m_DiagnosticLines[0];
-
         pLine->Severity = Severity;
 
         strncpy(pLine->Source, Source, sizeof(pLine->Source) - 1);
@@ -874,115 +871,250 @@ boolean CKernel::UpdateDiagnostics(void)
     return bUpdated;
 }
 
-static void WriteDiagnosticPart(
-    CScreenDevice &Screen,
-    const char *pText,
-    unsigned *pRemaining)
+void CKernel::RenderDiagnosticsPanel(void)
 {
-    unsigned nLength = strlen(pText);
+    unsigned nW = m_Graphics.GetWidth();
+    unsigned nH = m_Graphics.GetHeight();
 
-    if (nLength > *pRemaining)
-        nLength = *pRemaining;
+    unsigned nPanelX = 12;
+    unsigned nPanelW = (nW > 24) ? (nW - 24) : nW;
+    unsigned nPanelH = 98;
+    unsigned nPanelY = (nH > 128) ? (nH - 128) : 0;
 
-    if (nLength > 0)
+    m_Graphics.DrawRect(nPanelX, nPanelY, nPanelW, nPanelH, UI_COLOR_PANEL_DARK);
+    m_Graphics.DrawRectOutline(nPanelX, nPanelY, nPanelW, nPanelH, UI_COLOR_BORDER);
+    m_Graphics.DrawRect(nPanelX, nPanelY, nPanelW, 18, UI_COLOR_HEADER);
+    m_Graphics.DrawText(
+        nPanelX + 10,
+        nPanelY + 2,
+        UI_COLOR_TEXT_DIM,
+        "DIAGNOSTICOS - EVENTOS RECENTES");
+
+    unsigned nMaxChars = (nPanelW > 20) ? ((nPanelW - 20) / 8) : 20;
+
+    for (unsigned i = 0; i < 5 && i < m_nDiagnosticCount; i++)
     {
-        Screen.Write(pText, nLength);
-        *pRemaining -= nLength;
-    }
-}
-
-void CKernel::RenderDiagnostics(void)
-{
-    unsigned nRows = m_Screen.GetRows();
-    unsigned nColumns = m_Screen.GetColumns();
-
-    if (nRows < 7 || nColumns == 0)
-        return;
-
-    unsigned nStartRow = nRows - 6;
-
-    static const char Position[] = ";1H\033[K";
-
-    m_Screen.Write("\033[", 2);
-    WriteUnsigned(&m_Screen, nStartRow);
-    m_Screen.Write(Position, sizeof(Position) - 1);
-
-    static const char Header[] =
-        "DIAGNOSTICOS - EVENTOS RECENTES";
-
-    unsigned nRemaining = nColumns;
-    WriteDiagnosticPart(m_Screen, Header, &nRemaining);
-
-    for (unsigned i = 0; i < 4; i++)
-    {
-        m_Screen.Write("\033[", 2);
-        WriteUnsigned(&m_Screen, nStartRow + i + 1);
-        m_Screen.Write(Position, sizeof(Position) - 1);
-
-        if (i >= m_nDiagnosticCount)
-            continue;
-
         const TDiagnosticLine *pLine = &m_DiagnosticLines[i];
 
-        const char *pSeverity = "[INFO] ";
+        T2DColor Color = UI_COLOR_ACCENT;
+        const char *pPrefix = "[INFO] ";
 
         switch (pLine->Severity)
         {
         case LogPanic:
         case LogError:
-            pSeverity = "[ERROR] ";
+            Color = UI_COLOR_ERROR;
+            pPrefix = "[ERR]  ";
             break;
 
         case LogWarning:
-            pSeverity = "[WARN] ";
+            Color = UI_COLOR_WARN;
+            pPrefix = "[WARN] ";
             break;
 
-        case LogDebug:
-            pSeverity = "[DEBUG] ";
-            break;
-
-        case LogTrace:
-            pSeverity = "[TRACE] ";
-            break;
-
-        case LogNotice:
         default:
-            pSeverity = "[INFO] ";
+            Color = UI_COLOR_ACCENT;
+            pPrefix = "[INFO] ";
             break;
         }
 
-        nRemaining = nColumns;
+        char LineBuf[128];
+        LineBuf[0] = '\0';
+        AppendStr(LineBuf, sizeof(LineBuf), pPrefix);
+        AppendStr(LineBuf, sizeof(LineBuf), pLine->Source);
+        AppendStr(LineBuf, sizeof(LineBuf), ": ");
+        AppendStr(LineBuf, sizeof(LineBuf), pLine->Message);
 
-        WriteDiagnosticPart(m_Screen, pSeverity, &nRemaining);
-        WriteDiagnosticPart(m_Screen, pLine->Source, &nRemaining);
-        WriteDiagnosticPart(m_Screen, ": ", &nRemaining);
-        WriteDiagnosticPart(m_Screen, pLine->Message, &nRemaining);
+        if (strlen(LineBuf) > nMaxChars && nMaxChars < sizeof(LineBuf))
+            LineBuf[nMaxChars] = '\0';
+
+        m_Graphics.DrawText(nPanelX + 10, nPanelY + 20 + i * 15, Color, LineBuf);
     }
 
-    m_Screen.Write("\033[", 2);
-    WriteUnsigned(&m_Screen, nRows);
-    m_Screen.Write(Position, sizeof(Position) - 1);
+    // Bottom status bar
+    unsigned nBarY = (nH > 24) ? (nH - 24) : 0;
+    m_Graphics.DrawRect(0, nBarY, nW, 24, UI_COLOR_HEADER);
+    m_Graphics.DrawRect(0, nBarY, nW, 1, UI_COLOR_BORDER);
 
-    nRemaining = nColumns;
-
+    char ZipBuf[96];
+    ZipBuf[0] = '\0';
     if (!m_bZipInspected)
     {
-        WriteDiagnosticPart(m_Screen, "ZIP: NOT INSPECTED", &nRemaining);
-    }
-    else if (m_bZipValid)
-    {
-        WriteDiagnosticPart(m_Screen, "ZIP: VALID - entries: ", &nRemaining);
-        WriteUnsigned(&m_Screen, m_nZipEntries);
+        AppendStr(ZipBuf, sizeof(ZipBuf), "ZIP: NAO INSPECIONADO");
     }
     else
     {
-        WriteDiagnosticPart(m_Screen, "ZIP: INVALID", &nRemaining);
+        AppendStr(ZipBuf, sizeof(ZipBuf), "ZIP: ");
+        AppendUint(ZipBuf, sizeof(ZipBuf), m_nValidZipFiles);
+        AppendStr(ZipBuf, sizeof(ZipBuf), " valid, ");
+        AppendUint(ZipBuf, sizeof(ZipBuf), m_nInvalidZipFiles);
+        AppendStr(ZipBuf, sizeof(ZipBuf), " invalid, ");
+        AppendUint(ZipBuf, sizeof(ZipBuf), m_nZipEntries);
+        AppendStr(ZipBuf, sizeof(ZipBuf), " entries");
+        if (s_ZipInventory.bTruncated)
+            AppendStr(ZipBuf, sizeof(ZipBuf), " [TRUNC]");
     }
+
+    m_Graphics.DrawText(
+        14,
+        nBarY + 5,
+        s_ZipInventory.bTruncated ? UI_COLOR_WARN : UI_COLOR_TEXT_DIM,
+        ZipBuf);
+
+    char AudioBuf[64];
+    AudioBuf[0] = '\0';
+    T2DColor AudioColor = UI_COLOR_ERROR;
+    if (!m_Audio.IsReady())
+    {
+        AppendStr(AudioBuf, sizeof(AudioBuf), "AUDIO: FALHA");
+        AudioColor = UI_COLOR_ERROR;
+    }
+    else if (m_Audio.IsMuted())
+    {
+        AppendStr(AudioBuf, sizeof(AudioBuf), "AUDIO: MUDO (");
+        AppendStr(AudioBuf, sizeof(AudioBuf), m_Audio.GetOutputName());
+        AppendStr(AudioBuf, sizeof(AudioBuf), ")");
+        AudioColor = UI_COLOR_WARN;
+    }
+    else
+    {
+        AppendStr(AudioBuf, sizeof(AudioBuf), "AUDIO: ");
+        AppendStr(AudioBuf, sizeof(AudioBuf), m_Audio.GetOutputName());
+        AppendStr(AudioBuf, sizeof(AudioBuf), " 48kHz");
+        AudioColor = UI_COLOR_OK;
+    }
+
+    m_Graphics.DrawText(
+        nW - 14,
+        nBarY + 5,
+        AudioColor,
+        AudioBuf,
+        C2DGraphics::AlignRight);
+}
+
+void CKernel::RenderFullFrame(void)
+{
+    m_Menu.Render(m_Graphics);
+    RenderDiagnosticsPanel();
+    m_Graphics.UpdateDisplay();
+}
+
+struct TZipVerifySink
+{
+    unsigned nBytes;
+};
+
+static boolean CountVerifyBytes(
+    void *pContext,
+    const BYTE *pData,
+    unsigned nSize)
+{
+    if (pContext == 0 || (nSize > 0 && pData == 0))
+        return FALSE;
+
+    TZipVerifySink *pSink = (TZipVerifySink *) pContext;
+    if (nSize > 0xFFFFFFFFu - pSink->nBytes)
+        return FALSE;
+
+    pSink->nBytes += nSize;
+    return TRUE;
+}
+
+boolean CKernel::VerifyZipArchiveCallback(
+    void *pContext,
+    unsigned nFileIndex,
+    TZipVerifyResult *pResult)
+{
+    CKernel *pThis = (CKernel *) pContext;
+    if (pThis == 0 || pResult == 0)
+        return FALSE;
+
+    return pThis->VerifyZipArchive(nFileIndex, pResult);
+}
+
+boolean CKernel::VerifyZipArchive(
+    unsigned nFileIndex,
+    TZipVerifyResult *pResult)
+{
+    if (pResult == 0 || nFileIndex >= s_ZipInventory.nFileCount)
+        return FALSE;
+
+    pResult->nTotalEntries = 0;
+    pResult->nOkEntries = 0;
+    pResult->nFailedEntries = 0;
+    pResult->nSkippedEntries = 0;
+    pResult->nTotalBytes = 0;
+    pResult->nElapsedMs = 0;
+
+    unsigned nStartTicks = m_Timer.GetClockTicks();
+    CZipReader ZipReader(&m_Logger);
+
+    for (unsigned i = 0; i < s_ZipInventory.nEntryCount; i++)
+    {
+        const TZipEntryRecord *pEntry = &s_ZipInventory.Entries[i];
+        if (pEntry->nFileIndex != nFileIndex)
+            continue;
+
+        pResult->nTotalEntries++;
+
+        unsigned nNameLen = strlen(pEntry->Name);
+        if (nNameLen > 0 && pEntry->Name[nNameLen - 1] == '/')
+        {
+            pResult->nSkippedEntries++;
+            continue;
+        }
+
+        if (pEntry->bEncrypted || (pEntry->Method != 0 && pEntry->Method != 8))
+        {
+            pResult->nSkippedEntries++;
+            continue;
+        }
+
+        TZipVerifySink Sink;
+        Sink.nBytes = 0;
+
+        if (ZipReader.Extract(&s_ZipInventory, i, CountVerifyBytes, &Sink))
+        {
+            pResult->nOkEntries++;
+            if (Sink.nBytes <= 0xFFFFFFFFu - pResult->nTotalBytes)
+                pResult->nTotalBytes += Sink.nBytes;
+        }
+        else
+        {
+            pResult->nFailedEntries++;
+        }
+    }
+
+    unsigned nElapsedTicks = m_Timer.GetClockTicks() - nStartTicks;
+    pResult->nElapsedMs = nElapsedTicks / 1000u;
+
+    m_Logger.Write(
+        FromKernel,
+        (pResult->nFailedEntries == 0) ? LogNotice : LogWarning,
+        "ZIP verify: %u/%u ok, %u fail, %u skip, %u ms",
+        pResult->nOkEntries,
+        pResult->nTotalEntries,
+        pResult->nFailedEntries,
+        pResult->nSkippedEntries,
+        pResult->nElapsedMs);
+
+    return TRUE;
 }
 
 void CKernel::ProcessInputEvents(void)
 {
     static unsigned AxisEventCount = 0;
+
+    unsigned nDropped = m_InputManager.GetDroppedEvents();
+    if (nDropped != m_nLastDroppedEvents)
+    {
+        m_nLastDroppedEvents = nDropped;
+        m_Logger.Write(
+            FromKernel,
+            LogWarning,
+            "Input queue dropped events: %u",
+            nDropped);
+    }
 
     TInputEvent Event;
 
@@ -1001,7 +1133,6 @@ void CKernel::ProcessInputEvents(void)
         else if (Event.type == InputAxis)
         {
             ++AxisEventCount;
-
             if ((AxisEventCount & 3U) == 0)
             {
                 m_Logger.Write(
@@ -1023,10 +1154,8 @@ void CKernel::ProcessInputEvents(void)
                 Event.code);
         }
 
-        if (m_Menu.HandleEvent(&Event))
-        {
-            m_Menu.Render(m_Screen);
-            RenderDiagnostics();
-        }
+        TInputAction Action = m_ActionMapper.MapEvent(&Event, &m_InputManager);
+        if (Action != InputActionNone && m_Menu.HandleAction(Action))
+            m_bScreenDirty = TRUE;
     }
 }

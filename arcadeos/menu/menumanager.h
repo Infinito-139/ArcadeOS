@@ -1,35 +1,103 @@
 #ifndef _menumanager_h
 #define _menumanager_h
 
+#include <circle/2dgraphics.h>
 #include <circle/types.h>
-#include <circle/screen.h>
 
-#include "../input/inputmanager.h"
+#include "../audio/audiomanager.h"
+#include "../input/inputaction.h"
+#include "../retro/retro_host.h"
+#include "../zipreader.h"
 
 enum TMenuPage
 {
     MenuPageMain,
     MenuPageGames,
+    MenuPageGameDetails,
     MenuPageSettings,
     MenuPageAbout
 };
+
+struct TZipVerifyResult
+{
+    unsigned nTotalEntries;
+    unsigned nOkEntries;
+    unsigned nFailedEntries;
+    unsigned nSkippedEntries;
+    unsigned nTotalBytes;
+    unsigned nElapsedMs;
+};
+
+typedef boolean (*TZipVerifyCallback)(
+    void *pContext,
+    unsigned nFileIndex,
+    TZipVerifyResult *pResult);
+
+typedef void (*TLaunchCoreCallback)(void *pContext);
+typedef void (*TLaunchGameCallback)(void *pContext, unsigned nFileIndex);
 
 class CMenuManager
 {
 public:
     CMenuManager(void);
 
+    void SetZipInventory(const TZipInventory *pInventory);
+    void SetZipVerifyCallback(TZipVerifyCallback pCallback, void *pContext);
+    void SetAudioManager(CAudioManager *pAudio);
+    void SetRetroHost(CRetroHost *pRetroHost);
+    void SetLaunchTestCoreCallback(TLaunchCoreCallback pCallback, void *pContext);
+    void SetLaunchGameCallback(TLaunchGameCallback pCallback, void *pContext);
+
+    boolean HandleAction(TInputAction Action);
     boolean HandleEvent(const TInputEvent *pEvent);
-    void Render(CScreenDevice &Screen);
+    void Render(C2DGraphics &Graphics);
 
 private:
+    unsigned GetGameListCount(void) const;
+    unsigned GetGameEntriesCount(unsigned nFileIndex) const;
+    unsigned GetEntryGlobalIndex(unsigned nFileIndex, unsigned nLocalIndex) const;
+    const char *GetZipMethodBadge(unsigned nFileIndex, T2DColor *pColor) const;
+    static const char *GetBaseName(const char *pPath);
+    static void AppendText(char *pDest, unsigned nDestSize, const char *pText);
+    static void AppendUnsigned(char *pDest, unsigned nDestSize, unsigned nValue);
+    static void FormatTruncated(char *pDest, unsigned nDestSize, const char *pText, unsigned nMaxChars);
+
     void MoveSelection(int nDirection);
+    void ChangePage(int nDirection);
     void ConfirmSelection(void);
+    void ToggleSetting(void);
     void GoBack(void);
+
+    void RenderFrame(C2DGraphics &Graphics, const char *pPageTitle);
+    void RenderMainPage(C2DGraphics &Graphics, unsigned nX, unsigned nY, unsigned nW, unsigned nH);
+    void RenderGamesPage(C2DGraphics &Graphics, unsigned nX, unsigned nY, unsigned nW, unsigned nH);
+    void RenderGameDetailsPage(C2DGraphics &Graphics, unsigned nX, unsigned nY, unsigned nW, unsigned nH);
+    void RenderSettingsPage(C2DGraphics &Graphics, unsigned nX, unsigned nY, unsigned nW, unsigned nH);
+    void RenderAboutPage(C2DGraphics &Graphics, unsigned nX, unsigned nY, unsigned nW, unsigned nH);
 
 private:
     TMenuPage m_Page;
     unsigned m_Selection;
+    unsigned m_GameSelection;
+    unsigned m_EntrySelection;
+    unsigned m_SettingsSelection;
+    unsigned m_LastVisibleRows;
+
+    const TZipInventory *m_pInventory;
+    TZipVerifyCallback m_pVerifyCallback;
+    void *m_pVerifyContext;
+    TLaunchCoreCallback m_pLaunchTestCore;
+    TLaunchGameCallback m_pLaunchGame;
+    void *m_pLaunchContext;
+    void *m_pLaunchGameContext;
+    CAudioManager *m_pAudio;
+    CRetroHost *m_pRetroHost;
+
+    boolean m_bHasVerifyResult;
+    unsigned m_nVerifyFileIndex;
+    TZipVerifyResult m_VerifyResult;
+
+    CInputActionMapper m_ActionMapper;
 };
 
 #endif

@@ -3,7 +3,11 @@
 
 #include <circle/logger.h>
 #include <circle/types.h>
+#ifdef ARCADEOS_HAS_MAME2003PLUS
+#include <wrap_fatfs.h>
+#else
 #include <fatfs/ff.h>
+#endif
 
 #define ZIP_INVENTORY_MAX_FILES   32
 #define ZIP_INVENTORY_MAX_ENTRIES 128
@@ -56,6 +60,17 @@ public:
         TZipInventory *pInventory,
         unsigned nFileIndex);
 
+    // Streams entry bytes (STORE method 0 or DEFLATE method 8) to pCallback
+    // BEFORE verifying the final CRC-32. Callers must discard streamed data
+    // if this returns FALSE.
+    boolean Extract(
+        const TZipInventory *pInventory,
+        unsigned nEntryIndex,
+        TZipDataCallback pCallback,
+        void *pContext);
+
+    // Streams stored (method 0) entry bytes to pCallback BEFORE verifying
+    // the final CRC-32. Callers must discard streamed data if this returns FALSE.
     boolean ExtractStored(
         const TZipInventory *pInventory,
         unsigned nEntryIndex,
@@ -65,6 +80,9 @@ public:
 private:
     static WORD Read16(const BYTE *pData);
     static DWORD Read32(const BYTE *pData);
+
+    static void EnsureCRC32Table(void);
+    static DWORD UpdateCRC32(DWORD CRC, const BYTE *pData, unsigned nSize);
 
     static boolean ReadAt(
         FIL *pFile,

@@ -1,5 +1,6 @@
 #include "inputmanager.h"
 
+#include <circle/synchronize.h>
 #include <circle/util.h>
 #include <string.h>
 
@@ -18,7 +19,8 @@ CInputManager::CInputManager(void)
 
 void CInputManager::PushEvent(const TInputEvent *pEvent)
 {
-    unsigned nNext = (m_Head + 1) % INPUT_QUEUE_SIZE;
+    unsigned nHead = m_Head;
+    unsigned nNext = (nHead + 1) % INPUT_QUEUE_SIZE;
 
     if (nNext == m_Tail)
     {
@@ -26,20 +28,25 @@ void CInputManager::PushEvent(const TInputEvent *pEvent)
         return;
     }
 
-    m_Events[m_Head] = *pEvent;
+    m_Events[nHead] = *pEvent;
+    DataMemBarrier();
     m_Head = nNext;
 }
 
 boolean CInputManager::GetNextEvent(TInputEvent *pEvent)
 {
-    if (pEvent == 0 || m_Tail == m_Head)
+    unsigned nTail = m_Tail;
+
+    if (pEvent == 0 || nTail == m_Head)
     {
         return FALSE;
     }
 
-    *pEvent = m_Events[m_Tail];
+    DataMemBarrier();
+    *pEvent = m_Events[nTail];
+    DataMemBarrier();
 
-    m_Tail = (m_Tail + 1) % INPUT_QUEUE_SIZE;
+    m_Tail = (nTail + 1) % INPUT_QUEUE_SIZE;
 
     return TRUE;
 }
@@ -47,6 +54,34 @@ boolean CInputManager::GetNextEvent(TInputEvent *pEvent)
 unsigned CInputManager::GetDroppedEvents(void) const
 {
     return m_DroppedEvents;
+}
+
+boolean CInputManager::GetGamePadAxisBounds(
+    unsigned char nDevice,
+    unsigned nAxis,
+    int *pMin,
+    int *pMax) const
+{
+    if (pMin == 0 || pMax == 0)
+        return FALSE;
+
+    *pMin = GAMEPAD_AXIS_DEFAULT_MINIMUM;
+    *pMax = GAMEPAD_AXIS_DEFAULT_MAXIMUM;
+
+    if (nDevice < 1 || nDevice > INPUT_MAX_GAMEPADS)
+        return FALSE;
+
+    unsigned nIndex = nDevice - 1;
+    if (!m_GamePadConnected[nIndex])
+        return FALSE;
+
+    const TGamePadState *pState = &m_GamePadStates[nIndex];
+    if ((int) nAxis >= pState->naxes)
+        return FALSE;
+
+    *pMin = pState->axes[nAxis].minimum;
+    *pMax = pState->axes[nAxis].maximum;
+    return TRUE;
 }
 
 boolean CInputManager::ContainsKey(

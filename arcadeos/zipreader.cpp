@@ -1,4 +1,5 @@
 #include "zipreader.h"
+#include "inflate.h"
 
 #include <stdint.h>
 
@@ -8,10 +9,126 @@ static const DWORD ZIP_EOCD_SIGNATURE = 0x06054B50;
 static const DWORD ZIP_CENTRAL_SIGNATURE = 0x02014B50;
 
 static const unsigned ZIP_EOCD_SIZE = 22;
+static const unsigned ZIP_MAX_COMMENT = 65535;
+static const unsigned ZIP_MAX_EOCD_SEARCH = ZIP_EOCD_SIZE + ZIP_MAX_COMMENT;
 static const unsigned ZIP_CENTRAL_SIZE = 46;
 static const unsigned ZIP_MAX_ENTRIES = 128;
 static const unsigned ZIP_MAX_FILENAME = 255;
-static const unsigned ZIP_SEARCH_BUFFER = 1024;
+static const unsigned ZIP_SEARCH_BUFFER = 512;
+
+static DWORD s_CRC32Table[256];
+static boolean s_bCRC32TableReady = FALSE;
+static TInflateState s_InflateState;
+
+struct TZipInflateIO
+{
+    FIL *pFile;
+    DWORD Remaining;
+    DWORD CRC;
+    DWORD OutputSize;
+    DWORD ExpectedSize;
+    TZipDataCallback pCallback;
+    void *pCallbackContext;
+};
+
+static int ZipInflateRead(
+    void *pContext,
+    uint8_t *pBuffer,
+    size_t nMaxSize,
+    size_t *pBytesRead)
+{
+    TZipInflateIO *pIO = (TZipInflateIO *) pContext;
+    if (pIO == 0 || pBytesRead == 0)
+        return 0;
+
+    *pBytesRead = 0;
+
+    if (pIO->Remaining == 0 || nMaxSize == 0)
+        return 1;
+
+    UINT Request = (UINT) nMaxSize;
+    if (Request > pIO->Remaining)
+        Request = (UINT) pIO->Remaining;
+
+    UINT BytesRead = 0;
+    FRESULT Result = f_read(pIO->pFile, pBuffer, Request, &BytesRead);
+    if (Result != FR_OK || BytesRead != Request)
+        return 0;
+
+    pIO->Remaining -= BytesRead;
+    *pBytesRead = (size_t) BytesRead;
+    return 1;
+}
+
+static void LogZip(
+    CLogger *pLogger,
+    TLogSeverity Severity,
+    const char *pMessage,
+    const char *pArg = 0)
+{
+    if (pLogger == 0)
+        return;
+
+    if (pArg != 0)
+        pLogger->Write(FromZipReader, Severity, pMessage, pArg);
+    else
+        pLogger->Write(FromZipReader, Severity, pMessage);
+}
+
+void CZipReader::EnsureCRC32Table(void)
+{
+    if (s_bCRC32TableReady)
+        return;
+
+    for (unsigned i = 0; i < 256; i++)
+    {
+        DWORD Value = i;
+
+        for (unsigned Bit = 0; Bit < 8; Bit++)
+        {
+            Value = (Value >> 1)
+                ^ ((Value & 1) ? 0xEDB88320u : 0u);
+        }
+
+        s_CRC32Table[i] = Value;
+    }
+
+    s_bCRC32TableReady = TRUE;
+}
+
+DWORD CZipReader::UpdateCRC32(DWORD CRC, const BYTE *pData, unsigned nSize)
+{
+    for (unsigned i = 0; i < nSize; i++)
+    {
+        CRC = s_CRC32Table[(CRC ^ pData[i]) & 0xFFu] ^ (CRC >> 8);
+    }
+
+    return CRC;
+}
+
+static int ZipInflateWrite(
+    void *pContext,
+    const uint8_t *pData,
+    size_t nSize)
+{
+    TZipInflateIO *pIO = (TZipInflateIO *) pContext;
+    if (pIO == 0)
+        return 0;
+
+    if (nSize > (size_t) (pIO->ExpectedSize - pIO->OutputSize))
+        return 0;
+
+    for (size_t i = 0; i < nSize; i++)
+    {
+        pIO->CRC = s_CRC32Table[(pIO->CRC ^ pData[i]) & 0xFFu] ^ (pIO->CRC >> 8);
+    }
+
+    if (!pIO->pCallback(pIO->pCallbackContext, pData, (unsigned) nSize))
+        return 0;
+
+    pIO->OutputSize += (DWORD) nSize;
+    return 1;
+}
 
 CZipReader::CZipReader(CLogger *pLogger)
 :
@@ -62,12 +179,15 @@ boolean CZipReader::FindEndRecord(
         return FALSE;
 
     BYTE Buffer[ZIP_SEARCH_BUFFER];
+    FSIZE_t SearchLimit = FileSize > ZIP_MAX_EOCD_SEARCH
+        ? FileSize - ZIP_MAX_EOCD_SEARCH : 0;
     FSIZE_t Cursor = FileSize;
 
-    while (Cursor > 0)
+    while (Cursor > SearchLimit)
     {
-        FSIZE_t Start = Cursor > sizeof(Buffer)
-            ? Cursor - sizeof(Buffer) : 0;
+        FSIZE_t Available = Cursor - SearchLimit;
+        FSIZE_t Start = Available > sizeof(Buffer)
+            ? Cursor - sizeof(Buffer) : SearchLimit;
 
         UINT nLength = (UINT) (Cursor - Start);
 
@@ -101,10 +221,10 @@ boolean CZipReader::FindEndRecord(
             }
         }
 
-        if (Start == 0)
+        if (Start <= SearchLimit)
             break;
 
-        // Tres bytes de sobreposicao entre blocos.
+        // Tres bytes de sobreposicao entre blocos para nao partir a assinatura.
         Cursor = Start + 3;
     }
 
@@ -131,6 +251,7 @@ boolean CZipReader::Inspect(
     TZipFileRecord *pFileRecord =
         &pInventory->Files[nFileIndex];
 
+    pFileRecord->Path[0] = '\0';
     pFileRecord->nEntryCount = 0;
     pFileRecord->bValid = FALSE;
 
@@ -139,7 +260,10 @@ boolean CZipReader::Inspect(
     while (pPath[PathLength] != '\0')
     {
         if (PathLength >= ZIP_INVENTORY_PATH_SIZE - 1)
+        {
+            pFileRecord->Path[0] = '\0';
             return FALSE;
+        }
 
         pFileRecord->Path[PathLength] = pPath[PathLength];
         PathLength++;
@@ -156,12 +280,15 @@ boolean CZipReader::Inspect(
 
     if (Result != FR_OK)
     {
-        m_pLogger->Write(
-            FromZipReader,
-            LogWarning,
-            "Cannot open ZIP: %s (error %d)",
-            pPath,
-            (int) Result);
+        if (m_pLogger != 0)
+        {
+            m_pLogger->Write(
+                FromZipReader,
+                LogWarning,
+                "Cannot open ZIP: %s (error %d)",
+                pPath,
+                (int) Result);
+        }
         return FALSE;
     }
 
@@ -176,8 +303,8 @@ boolean CZipReader::Inspect(
             &EndOffset,
             EndRecord))
     {
-        m_pLogger->Write(
-            FromZipReader,
+        LogZip(
+            m_pLogger,
             LogWarning,
             "Invalid ZIP or EOCD not found: %s",
             pPath);
@@ -195,8 +322,8 @@ boolean CZipReader::Inspect(
             CentralDisk != 0 ||
             EntriesOnDisk != TotalEntries)
         {
-            m_pLogger->Write(
-                FromZipReader,
+            LogZip(
+                m_pLogger,
                 LogWarning,
                 "Multi-disk ZIP not supported: %s",
                 pPath);
@@ -205,8 +332,8 @@ boolean CZipReader::Inspect(
                  CentralSize == 0xFFFFFFFF ||
                  CentralOffset == 0xFFFFFFFF)
         {
-            m_pLogger->Write(
-                FromZipReader,
+            LogZip(
+                m_pLogger,
                 LogWarning,
                 "ZIP64 archive not supported: %s",
                 pPath);
@@ -214,8 +341,8 @@ boolean CZipReader::Inspect(
         else if (TotalEntries > ZIP_MAX_ENTRIES ||
                  (uint64_t) CentralOffset + CentralSize > EndOffset)
         {
-            m_pLogger->Write(
-                FromZipReader,
+            LogZip(
+                m_pLogger,
                 LogWarning,
                 "ZIP central directory invalid or too large: %s",
                 pPath);
@@ -383,22 +510,25 @@ boolean CZipReader::Inspect(
                     Method == 0 ? "STORE" :
                     Method == 8 ? "DEFLATE" : "UNSUPPORTED";
 
-                m_pLogger->Write(
-                    FromZipReader,
-                    LogNotice,
-                    "ZIP: %s C:%u U:%u M:%s",
-                    Filename,
-                    (unsigned) CompressedSize,
-                    (unsigned) UncompressedSize,
-                    pMethodName);
+                if (m_pLogger != 0)
+                {
+                    m_pLogger->Write(
+                        FromZipReader,
+                        LogNotice,
+                        "ZIP: %s C:%u U:%u M:%s",
+                        Filename,
+                        (unsigned) CompressedSize,
+                        (unsigned) UncompressedSize,
+                        pMethodName);
 
-                m_pLogger->Write(
-                    FromZipReader,
-                    LogNotice,
-                    "ZIP: CRC:%08X DATA:%u%s",
-                    (unsigned) CRC32,
-                    (unsigned) DataOffset,
-                    (Flags & 1) ? " ENCRYPTED" : "");
+                    m_pLogger->Write(
+                        FromZipReader,
+                        LogNotice,
+                        "ZIP: CRC:%08X DATA:%u%s",
+                        (unsigned) CRC32,
+                        (unsigned) DataOffset,
+                        (Flags & 1) ? " ENCRYPTED" : "");
+                }
 
                 Position = NextPosition;
                 nListed++;
@@ -415,8 +545,8 @@ boolean CZipReader::Inspect(
                 pFileRecord->nEntryCount = 0;
                 pFileRecord->bValid = FALSE;
 
-                m_pLogger->Write(
-                    FromZipReader,
+                LogZip(
+                    m_pLogger,
                     LogWarning,
                     "Invalid ZIP central directory: %s",
                     pPath);
@@ -432,19 +562,172 @@ boolean CZipReader::Inspect(
                 if (pEntryCount != 0)
                     *pEntryCount = nListed;
 
-                m_pLogger->Write(
-                    FromZipReader,
-                    LogNotice,
-                    "ZIP inspected: %u entries, %u listed: %s",
-                    (unsigned) TotalEntries,
-                    nListed,
-                    pPath);
+                if (m_pLogger != 0)
+                {
+                    m_pLogger->Write(
+                        FromZipReader,
+                        LogNotice,
+                        "ZIP inspected: %u entries, %u listed: %s",
+                        (unsigned) TotalEntries,
+                        nListed,
+                        pPath);
+                }
             }
         }
     }
 
     f_close(&File);
     return bValid;
+}
+
+boolean CZipReader::Extract(
+    const TZipInventory *pInventory,
+    unsigned nEntryIndex,
+    TZipDataCallback pCallback,
+    void *pContext)
+{
+    if (pInventory == 0 || pCallback == 0)
+        return FALSE;
+
+    if (pInventory->nFileCount > ZIP_INVENTORY_MAX_FILES
+        || pInventory->nEntryCount > ZIP_INVENTORY_MAX_ENTRIES
+        || nEntryIndex >= pInventory->nEntryCount)
+        return FALSE;
+
+    const TZipEntryRecord *pEntry =
+        &pInventory->Entries[nEntryIndex];
+
+    if (pEntry->nFileIndex >= pInventory->nFileCount)
+        return FALSE;
+
+    const TZipFileRecord *pFileRecord =
+        &pInventory->Files[pEntry->nFileIndex];
+
+    if (!pFileRecord->bValid)
+        return FALSE;
+
+    unsigned PathLength = 0;
+
+    while (PathLength < ZIP_INVENTORY_PATH_SIZE
+           && pFileRecord->Path[PathLength] != '\0')
+    {
+        PathLength++;
+    }
+
+    if (PathLength == 0 || PathLength >= ZIP_INVENTORY_PATH_SIZE)
+        return FALSE;
+
+    if (pEntry->bEncrypted)
+        return FALSE;
+
+    if (pEntry->Method == 0)
+    {
+        return ExtractStored(pInventory, nEntryIndex, pCallback, pContext);
+    }
+
+    if (pEntry->Method != 8)
+    {
+        if (m_pLogger != 0)
+        {
+            m_pLogger->Write(
+                FromZipReader,
+                LogWarning,
+                "ZIP extract: unsupported method %u",
+                (unsigned) pEntry->Method);
+        }
+
+        return FALSE;
+    }
+
+    FIL File;
+
+    FRESULT Result = f_open(
+        &File,
+        pFileRecord->Path,
+        FA_READ);
+
+    if (Result != FR_OK)
+    {
+        if (m_pLogger != 0)
+        {
+            m_pLogger->Write(
+                FromZipReader,
+                LogWarning,
+                "ZIP extract: open failed (%u)",
+                (unsigned) Result);
+        }
+
+        return FALSE;
+    }
+
+    EnsureCRC32Table();
+
+    boolean bSuccess = FALSE;
+    TInflateResult InflateRes = InflateErrArg;
+
+    FSIZE_t FileSize = f_size(&File);
+
+    uint64_t DataEnd =
+        (uint64_t) pEntry->DataOffset
+        + (uint64_t) pEntry->CompressedSize;
+
+    if (DataEnd <= (uint64_t) FileSize
+        && f_lseek(&File, (FSIZE_t) pEntry->DataOffset) == FR_OK)
+    {
+        TZipInflateIO IO;
+        IO.pFile = &File;
+        IO.Remaining = pEntry->CompressedSize;
+        IO.CRC = 0xFFFFFFFFu;
+        IO.OutputSize = 0;
+        IO.ExpectedSize = pEntry->UncompressedSize;
+        IO.pCallback = pCallback;
+        IO.pCallbackContext = pContext;
+
+        uint32_t TotalOut = 0;
+
+        InflateRes = InflateStream(
+            &s_InflateState,
+            ZipInflateRead,
+            &IO,
+            ZipInflateWrite,
+            &IO,
+            &TotalOut);
+
+        DWORD FinalCRC = IO.CRC ^ 0xFFFFFFFFu;
+
+        if (InflateRes == InflateOK
+            && TotalOut == pEntry->UncompressedSize
+            && FinalCRC == pEntry->CRC32)
+        {
+            bSuccess = TRUE;
+        }
+    }
+
+    f_close(&File);
+
+    if (m_pLogger != 0)
+    {
+        if (bSuccess)
+        {
+            m_pLogger->Write(
+                FromZipReader,
+                LogNotice,
+                "ZIP inflated: entry %u, size %u",
+                nEntryIndex,
+                (unsigned) pEntry->UncompressedSize);
+        }
+        else
+        {
+            m_pLogger->Write(
+                FromZipReader,
+                LogWarning,
+                "ZIP inflate failed: entry %u (%s)",
+                nEntryIndex,
+                InflateResultString(InflateRes));
+        }
+    }
+
+    return bSuccess;
 }
 
 boolean CZipReader::ExtractStored(
@@ -499,14 +782,19 @@ boolean CZipReader::ExtractStored(
 
     if (Result != FR_OK)
     {
-        m_pLogger->Write(
-            FromZipReader,
-            LogWarning,
-            "ZIP extract: open failed (%u)",
-            (unsigned) Result);
+        if (m_pLogger != 0)
+        {
+            m_pLogger->Write(
+                FromZipReader,
+                LogWarning,
+                "ZIP extract: open failed (%u)",
+                (unsigned) Result);
+        }
 
         return FALSE;
     }
+
+    EnsureCRC32Table();
 
     boolean bSuccess = FALSE;
 
@@ -521,7 +809,7 @@ boolean CZipReader::ExtractStored(
     {
         BYTE Buffer[1024];
 
-        DWORD CRC = 0xFFFFFFFF;
+        DWORD CRC = 0xFFFFFFFFu;
         DWORD Remaining = pEntry->CompressedSize;
 
         bSuccess = TRUE;
@@ -546,16 +834,7 @@ boolean CZipReader::ExtractStored(
                 break;
             }
 
-            for (UINT i = 0; i < BytesRead; i++)
-            {
-                CRC ^= Buffer[i];
-
-                for (unsigned Bit = 0; Bit < 8; Bit++)
-                {
-                    CRC = (CRC >> 1)
-                        ^ ((CRC & 1) ? 0xEDB88320 : 0);
-                }
-            }
+            CRC = UpdateCRC32(CRC, Buffer, BytesRead);
 
             if (!pCallback(pContext, Buffer, BytesRead))
             {
@@ -566,7 +845,7 @@ boolean CZipReader::ExtractStored(
             Remaining -= BytesRead;
         }
 
-        CRC ^= 0xFFFFFFFF;
+        CRC ^= 0xFFFFFFFFu;
 
         if (bSuccess && CRC != pEntry->CRC32)
             bSuccess = FALSE;
@@ -574,22 +853,25 @@ boolean CZipReader::ExtractStored(
 
     f_close(&File);
 
-    if (bSuccess)
+    if (m_pLogger != 0)
     {
-        m_pLogger->Write(
-            FromZipReader,
-            LogNotice,
-            "ZIP extracted: entry %u, size %u",
-            nEntryIndex,
-            (unsigned) pEntry->UncompressedSize);
-    }
-    else
-    {
-        m_pLogger->Write(
-            FromZipReader,
-            LogWarning,
-            "ZIP extraction failed: entry %u",
-            nEntryIndex);
+        if (bSuccess)
+        {
+            m_pLogger->Write(
+                FromZipReader,
+                LogNotice,
+                "ZIP extracted: entry %u, size %u",
+                nEntryIndex,
+                (unsigned) pEntry->UncompressedSize);
+        }
+        else
+        {
+            m_pLogger->Write(
+                FromZipReader,
+                LogWarning,
+                "ZIP extraction failed: entry %u",
+                nEntryIndex);
+        }
     }
 
     return bSuccess;
