@@ -8,7 +8,8 @@ Boots straight into a clean, **Pandora Box-style** game selector with no Linux O
 
 - **Bare-metal `mame2003-plus` (ARM32):**
   - Full core built with `-O3 -mtune=cortex-a53 -funroll-loops`, NEON hard-float, and bare-metal **`SLJIT` ARM32 JIT** (16 MB RWX executable arena).
-  - Native refresh-rate frame pacing (no frameskip, no forced VSync stalls) and authentic **4:3** arcade aspect ratio.
+  - Native refresh-rate frame pacing with low-heat **`WFI` + `CUserTimer`** sleeping between frames (no frameskip, no forced VSync stalls) and authentic **4:3** arcade aspect ratio.
+  - Tuned thermal management (**`75 °C / 72 °C`** hysteresis, overriding Circle's default `60 °C` throttle unless `socmaxtemp=` is explicitly set in `cmdline.txt`).
   - Filtered debug logging (`RETRO_LOG_DEBUG` dropped before formatting) to eliminate per-frame CPU overhead across the entire core.
   - Automatic disclaimer/warning skip and persistent **high-score (`hi/`) & NVRAM (`nvram/`)** saving.
 - **Dedicated Multi-Core Video Pipeline (`ARM_ALLOW_MULTI_CORE`):**
@@ -19,12 +20,15 @@ Boots straight into a clean, **Pandora Box-style** game selector with no Linux O
 - **Audio:**
   - 48 kHz Stereo S16LE bare-metal output with selectable **HDMI** or **3.5mm Jack (PWM)** and mute toggle.
 - **Pandora Box-Style Frontend (English US):**
-  - Inspired by the official **MAME logo blue** palette (`#00ADEF`) with smooth vertical gradients and crisp `2x`/`3x` scaled bitmap typography.
+  - Inspired by the official **MAME logo blue** palette (`#00ADEF`) with smooth vertical gradients, **rounded-corner panels and dialogs**, and crisp `2x`/`3x` scaled bitmap typography.
   - Fully responsive layout for **4:3**, **16:10**, and **16:9** displays (2-column split view on `>= 960px`, stacked compact view on `640x480`/`800x600`).
   - Boots directly into **`GAMES`**, sorted alphabetically by real title, with year, player count, manufacturer, and category.
   - Embedded **6,290-game metadata database** generated from `mame2003-plus.xml`, `catver.ini`, and `src/drivers/*.c` (~362 KiB, instant binary search — no XML parsing at boot).
   - Built-in streaming **PNG thumbnail loader** (`RGB`, `RGBA`, indexed `PLTE+tRNS`, grayscale, gray+alpha) reusing ArcadeOS's freestanding RFC 1951 DEFLATE inflater — drop `Named_Boxarts`, `Named_Titles`, or `Named_Snaps` from [`libretro-thumbnails/MAME`](https://github.com/libretro-thumbnails/MAME) directly into `SD:/thumbnails/`.
-  - Completely clean gameplay screen with **silent exit** (hold `START` for 3 seconds to return to the game list).
+  - Completely clean gameplay screen with quick **in-game overlays**:
+    - Hold **`START` for 2 seconds:** **`GAME PAUSED`** menu (`RESUME`, `RESET`, `QUIT`) with live SoC temperature and CPU clock readout (e.g. `57C   1000 MHz`).
+    - Hold **`SELECT` for 2 seconds:** **`SERVICE MENU`** overlay (`DIP SWITCHES` via `TAB`, `SERVICE MENU` via `F2`, `RESUME`).
+  - **`Restart System`** and **`Shutdown`** options built directly into `SETTINGS`.
 - **Controls & Persistence:**
   - Supports USB keyboard and up to 2 USB gamepads (with memory-barriered SPSC event queue and deadzone/hysteresis analog handling).
   - Unified arcade button standard with automatic per-game detection (Capcom 6-button Versus fighters vs. MK / KOF / general arcade).
@@ -50,9 +54,8 @@ ArcadeOS automatically applies the matching button layout on top of `mame2003-pl
 | **Capcom 6-button Versus** (`cps1`/`cps2`/`cps3`) | `X` = LP, `Y` = MP | `A` = LK, `B` = MK | `L1` = HP, `R1` = HK |
 | **MK / KOF / General Arcade** | `X` = HP / Btn 3, `Y` = HK / Btn 4 | `A` = LP / Btn 1, `B` = LK / Btn 2 | `L1` = Block / Btn 5, `R1` = Run / Btn 6 |
 
-- **`SELECT`:** Insert coin
-- **`START`:** Start game
-- **Hold `START` for 3 seconds:** Silently exit back to the game list (saving high scores/NVRAM)
+- **`SELECT`:** Insert coin (**hold 2s** to open **`SERVICE MENU`** for `DIP SWITCHES` / `SERVICE MENU`)
+- **`START`:** Start game (**hold 2s** to open **`GAME PAUSED`** for `RESUME` / `RESET` / `QUIT`, saving high scores/NVRAM on exit)
 
 ## SD Card Layout
 
@@ -112,8 +115,8 @@ ArcadeOS/
 │   ├── input/              # Lock-free SPSC input queue & action mapper
 │   ├── menu/               # Pandora Box-style UI, game browser, settings & remapping
 │   ├── metadata/           # Embedded 6,290-game DB & binary search lookup (gamedb.*)
-│   ├── retro/              # Minimal libretro ABI, CRetroHost, mame2003-plus & test cores
-│   ├── video/              # MAME blue palette, scaled drawing, NEON blit, Core 1 worker, PNG loader
+│   ├── retro/              # Minimal libretro ABI, CRetroHost (in-game menus, WFI pacing), cores
+│   ├── video/              # MAME blue palette, rounded UI & fonts, NEON blit, Core 1 worker, PNG loader
 │   ├── configmanager.*     # Persistent SD:/arcadeos.cfg loader/saver
 │   ├── inflate.*           # Freestanding RFC 1951 DEFLATE inflater (no heap)
 │   ├── zipreader.*         # ZIP Central Directory parser, CRC-32 & STORE/DEFLATE extractor
