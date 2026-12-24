@@ -1,59 +1,176 @@
 # ArcadeOS
 
-Sistema de emulação arcade bare-metal para Raspberry Pi 3 Model B (ARM32),
-desenvolvido em C++ sobre o [Circle](https://github.com/rsta2/circle),
-tendo como alvo principal o core `mame2003-plus`.
+Bare-metal ARM32 arcade emulation system for **Raspberry Pi 3 Model B**, built in C++ on top of [Circle](https://github.com/rsta2/circle) and powered by the full **`mame2003-plus`** libretro core.
 
-## Estado atual
+Boots straight into a clean, **Pandora Box-style** game selector with no Linux OS overhead, no frameskip, persistent settings, automatic high-score saving, and PNG boxart/snap/title thumbnails.
 
-- Inicialização bare-metal ARM32 (`kernel8-32.img`) com resolução automática até **1080p@60Hz** (RGB565 double-buffer + VSync via `C2DGraphics`).
-- Subsistema de áudio bare-metal (`CAudioManager`) com saída selecionável **HDMI / PWM (P2 3.5mm)** em 48 kHz Stereo S16LE e teste sonoro (chime).
-- Camada host **`libretro`** (`arcadeos/retro/`) pronta para `mame2003-plus`, com core interativo de validação a 60 Hz (`TESTE LIBRETRO (60Hz)` — vídeo RGB565, áudio S16LE, input P1/P2 e retorno limpo com `ESC` ou segurar `START` por 3s).
-- Montagem de cartão SD/FAT (`EMMC` + FatFs) e varredura recursiva de diretórios.
-- Leitura da Central Directory de arquivos `.zip`, tabela CRC-32 rápida e extração em streaming de entradas `STORE` (método 0) e `DEFLATE` (método 8, RFC 1951 freestanding).
-- Fila de eventos de entrada (`CInputManager`) com barreiras de memória e mapeamento agnóstico de ações (`TInputAction`: teclado, HAT, botões padrão/genéricos e analógico com deadzone/histerese).
-- UI gráfica em framebuffer (`CMenuManager`) com navegador paginado de arquivos `.zip` na tela `JOGOS`, visualização das entradas internas, verificação de integridade (descompressão + CRC-32 + tempo em ms) e tela `CONFIGURACOES` para áudio.
-- Painel gráfico de diagnósticos (5 linhas recentes + barra inferior com resumo ZIP e status do áudio).
-- Linkagem do core `libmame2003_plus_libretro.a` (via `circle-stdlib`/newlib) é o próximo passo.
+## Features
 
-## Estrutura
+- **Bare-metal `mame2003-plus` (ARM32):**
+  - Full core built with `-O3 -mtune=cortex-a53 -funroll-loops`, NEON hard-float, and bare-metal **`SLJIT` ARM32 JIT** (16 MB RWX executable arena).
+  - Native refresh-rate frame pacing (no frameskip, no forced VSync stalls) and authentic **4:3** arcade aspect ratio.
+  - Filtered debug logging (`RETRO_LOG_DEBUG` dropped before formatting) to eliminate per-frame CPU overhead across the entire core.
+  - Automatic disclaimer/warning skip and persistent **high-score (`hi/`) & NVRAM (`nvram/`)** saving.
+- **Dedicated Multi-Core Video Pipeline (`ARM_ALLOW_MULTI_CORE`):**
+  - **Core 0:** `mame2003-plus` emulation, audio, and input.
+  - **Core 1:** asynchronous 4:3 scaling, video filtering (`Original`, `Smooth`, `Sharp`), and double-buffered page flipping via ping-pong staging buffers.
+  - **Cores 2 & 3:** cleanly parked (`WFI`) to minimize memory bus contention.
+  - **ARM NEON** accelerated vertical blending for `Smooth` (Bilinear) and `Sharp` (Sharp Bilinear) filters.
+- **Audio:**
+  - 48 kHz Stereo S16LE bare-metal output with selectable **HDMI** or **3.5mm Jack (PWM)** and mute toggle.
+- **Pandora Box-Style Frontend (English US):**
+  - Inspired by the official **MAME logo blue** palette (`#00ADEF`) with smooth vertical gradients and crisp `2x`/`3x` scaled bitmap typography.
+  - Fully responsive layout for **4:3**, **16:10**, and **16:9** displays (2-column split view on `>= 960px`, stacked compact view on `640x480`/`800x600`).
+  - Boots directly into **`GAMES`**, sorted alphabetically by real title, with year, player count, manufacturer, and category.
+  - Embedded **6,290-game metadata database** generated from `mame2003-plus.xml`, `catver.ini`, and `src/drivers/*.c` (~362 KiB, instant binary search — no XML parsing at boot).
+  - Built-in streaming **PNG thumbnail loader** (`RGB`, `RGBA`, indexed `PLTE+tRNS`, grayscale, gray+alpha) reusing ArcadeOS's freestanding RFC 1951 DEFLATE inflater — drop `Named_Boxarts`, `Named_Titles`, or `Named_Snaps` from [`libretro-thumbnails/MAME`](https://github.com/libretro-thumbnails/MAME) directly into `SD:/thumbnails/`.
+  - Completely clean gameplay screen with **silent exit** (hold `START` for 3 seconds to return to the game list).
+- **Controls & Persistence:**
+  - Supports USB keyboard and up to 2 USB gamepads (with memory-barriered SPSC event queue and deadzone/hysteresis analog handling).
+  - Unified arcade button standard with automatic per-game detection (Capcom 6-button Versus fighters vs. MK / KOF / general arcade).
+  - Guided **Player 1 / Player 2 button remapping** and reset-to-default in `SETTINGS` (for controllers that do not match the default layout).
+  - All audio, video filter, and controller settings persist automatically in `SD:/arcadeos.cfg`.
 
-- `arcadeos/`: código-fonte do ArcadeOS.
-  - `audio/`: gerenciador de áudio HDMI/PWM e teste sonoro (`audiomanager.*`).
-  - `input/`: gerenciador de eventos (`inputmanager.*`) e mapeador de ações (`inputaction.h`).
-  - `menu/`: UI gráfica, navegador de ROMs e configurações (`menumanager.*`).
-  - `retro/`: ABI `libretro` (`libretro.h`), host `CRetroHost` (`retro_host.*`) e core de teste 60 Hz (`test_core.*`).
-  - `video/`: paleta da UI (`ui_palette.h`) e blit RGB565 com aspect ratio (`video_blit.h`).
-  - `inflate.*`: descompressor DEFLATE (RFC 1951) freestanding sem alocação dinâmica.
-  - `zipreader.*`: leitor/validador de arquivos ZIP e extrator `STORE`/`DEFLATE`.
-  - `config.txt`: configuração de boot para Raspberry Pi 3B ARM32 (até 1080p, `hdmi_drive=2`, `gpu_mem=128`).
-- `patches/`: patch mínimo para compilar o `mame2003-plus-libretro` bare-metal ARM32 com `SLJIT` (`mame2003-plus-arcadeos.patch`).
-- `circle/`: dependência Circle, incluída como submódulo Git.
+## Controls
 
-## Hardware alvo
+### Menu Navigation
+| Input | Action |
+|---|---|
+| `D-Pad / Analog / Arrows / WASD` | Move selection (`Left`/`Right` changes page) |
+| `A` / `Enter` / `Space` | Launch game / change setting |
+| `SELECT` | Open `SETTINGS` (from `GAMES`) |
+| `B` / `Esc` / `Backspace` | Back to `GAMES` (or cancel remapping) |
+| `Ctrl + Alt + Del` | Reboot (USB keyboard) |
 
-- Raspberry Pi 3 Model B (ARM32 / `arm_64bit=0`).
-- Teclado USB e até 2 gamepads USB.
-- Cartão SD formatado em FAT32.
+### In-Game Default Layout
+ArcadeOS automatically applies the matching button layout on top of `mame2003-plus`:
 
-## Compilação
+| Game Type | Top Row | Bottom Row | Shoulders |
+|---|---|---|---|
+| **Capcom 6-button Versus** (`cps1`/`cps2`/`cps3`) | `X` = LP, `Y` = MP | `A` = LK, `B` = MK | `L1` = HP, `R1` = HK |
+| **MK / KOF / General Arcade** | `X` = HP / Btn 3, `Y` = HK / Btn 4 | `A` = LP / Btn 1, `B` = LK / Btn 2 | `L1` = Block / Btn 5, `R1` = Run / Btn 6 |
 
-### 1. Clonar com o submódulo Circle
+- **`SELECT`:** Insert coin
+- **`START`:** Start game
+- **Hold `START` for 3 seconds:** Silently exit back to the game list (saving high scores/NVRAM)
+
+## SD Card Layout
+
+Format the SD card as **FAT32** and use the following layout:
+
+```text
+SD:/
+├── bootcode.bin
+├── start.elf
+├── fixup.dat
+├── config.txt                      # Copy from arcadeos/config.txt
+├── kernel8-32.img                  # Built ArcadeOS kernel
+├── arcadeos.cfg                    # Auto-created when settings are changed
+├── roms/
+│   ├── mk2.zip
+│   ├── sf2ce.zip
+│   └── kinst/
+│       └── kinst.chd               # Place CHDs in roms/<game_name>/<file>.chd
+├── thumbnails/                     # Optional: 1 PNG per game (Boxarts / Snaps / Titles)
+│   ├── Mortal Kombat II (rev L3.1).png
+│   └── mk2.png                     # Also accepts short ROM name
+├── system/
+│   └── mame2003-plus/
+│       ├── hiscore.dat             # Auto-generated on first run
+│       ├── samples/                # Place audio sample ZIP/WAV/FLAC files here
+│       └── artwork/                # Optional artwork/bezels
+└── saves/
+    └── mame2003-plus/
+        ├── hi/                     # Saved high scores
+        ├── nvram/                  # Saved NVRAM
+        ├── cfg/                    # Per-game core config
+        └── diff/                   # CHD diff files (auto-created when needed)
+```
+
+> **Tip:** To download only `Named_Boxarts` from `libretro-thumbnails/MAME` without cloning the entire repository:
+> ```bash
+> git clone --filter=blob:none --no-checkout https://github.com/libretro-thumbnails/MAME.git mame-boxarts
+> cd mame-boxarts
+> git sparse-checkout init --cone
+> git sparse-checkout set Named_Boxarts
+> git checkout 98a416763471b2325914712aec42b9fe7cf5d37b
+> ```
+
+## Target Hardware
+
+- **Raspberry Pi 3 Model B** (ARM32 / `arm_64bit=0`, nominal `1200 MHz`)
+- Up to **2 USB gamepads** and/or **USB keyboard**
+- **HDMI** or **3.5mm analog audio**
+- Auto EDID resolution up to **1080p** (`4:3`, `16:10`, and `16:9` supported)
+
+## Repository Structure
+
+```text
+ArcadeOS/
+├── arcadeos/
+│   ├── audio/              # HDMI / PWM 48 kHz S16LE audio manager (audiomanager.*)
+│   ├── input/              # Lock-free SPSC input queue & action mapper
+│   ├── menu/               # Pandora Box-style UI, game browser, settings & remapping
+│   ├── metadata/           # Embedded 6,290-game DB & binary search lookup (gamedb.*)
+│   ├── retro/              # Minimal libretro ABI, CRetroHost, mame2003-plus & test cores
+│   ├── video/              # MAME blue palette, scaled drawing, NEON blit, Core 1 worker, PNG loader
+│   ├── configmanager.*     # Persistent SD:/arcadeos.cfg loader/saver
+│   ├── inflate.*           # Freestanding RFC 1951 DEFLATE inflater (no heap)
+│   ├── zipreader.*         # ZIP Central Directory parser, CRC-32 & STORE/DEFLATE extractor
+│   ├── config.txt          # Raspberry Pi 3B ARM32 boot config (1200 MHz, max 1080p, hdmi_drive=2)
+│   ├── kernel.*            # System bootstrap, SD/USB lifecycle & main loop
+│   └── Makefile
+├── patches/
+│   └── mame2003-plus-arcadeos.patch   # Bare-metal ARM32 + SLJIT patch for mame2003-plus-libretro
+├── tools/
+│   └── gen_gamedb.py       # Generates arcadeos/metadata/gamedb_data.cpp from XML/catver/drivers
+└── circle/                 # Circle bare-metal library (Git submodule)
+```
+
+## Building
+
+Requires the `arm-none-eabi-gcc` toolchain, `make`, and `python3` (only needed when regenerating the game database).
+
+### 1. Clone with submodules
 
 ```bash
 git clone --recurse-submodules https://github.com/Infinito-139/ArcadeOS.git
 cd ArcadeOS
 ```
 
-Se já clonou sem submódulos:
+### 2. Full build with `mame2003-plus` (recommended)
+
+Place [`circle-stdlib`](https://github.com/smuehlst/circle-stdlib) and [`mame2003-plus-libretro`](https://github.com/libretro/mame2003-plus-libretro) alongside this repository:
+
+1. **Enable multi-core in `circle-stdlib`** by adding `-DARM_ALLOW_MULTI_CORE` to both `circle-stdlib/Config.mk` and `circle-stdlib/libs/circle/Config.mk`, then build the Circle libraries (`libcircle.a`, `libsound.a`, `libusb.a`, `libinput.a`, `libfs.a`, `libsdcard.a`, `libfatfs.a`) for Raspberry Pi 3 (ARM32).
+2. **Apply the ArcadeOS patch and build `mame2003-plus-libretro`:**
 
 ```bash
-git submodule update --init --recursive
+cd ../mame2003-plus-libretro
+git apply ../ArcadeOS/patches/mame2003-plus-arcadeos.patch
+make platform=arcadeos STATIC_LINKING=1 -j$(nproc)
 ```
 
-### 2. Configurar e compilar o Circle (RPi 3B, ARM32)
+3. **Build ArcadeOS:**
 
-Requer a toolchain `arm-none-eabi-gcc` e `make`:
+```bash
+cd ../ArcadeOS/arcadeos
+make clean && make MAME2003PLUS=1 -j$(nproc)
+```
+
+The output kernel image is `arcadeos/kernel8-32.img`.
+
+### 3. Regenerating the Game Metadata Database (optional)
+
+```bash
+python3 tools/gen_gamedb.py \
+    --xml ../mame2003-plus-libretro/metadata/mame2003-plus.xml \
+    --catver ../mame2003-plus-libretro/metadata/catver.ini \
+    --drivers ../mame2003-plus-libretro/src/drivers \
+    --out arcadeos/metadata/gamedb_data.cpp
+```
+
+### 4. Lightweight build (without `mame2003-plus`)
 
 ```bash
 cd circle
@@ -62,40 +179,10 @@ cd circle
 make -C lib/sound
 make -C addon/SDCard
 make -C addon/fatfs
-cd ..
-```
-
-### 3. Compilar o ArcadeOS
-
-Build leve (sem core MAME embutido, inclui o core de teste 60 Hz):
-
-```bash
-cd arcadeos
+cd ../arcadeos
 make
 ```
 
-Build completo com **`mame2003-plus`** (usando `circle-stdlib` + `mame2003-plus-libretro` ao lado do repositório em `scratch/`):
+## License
 
-```bash
-cd arcadeos
-make clean && make MAME2003PLUS=1
-```
-
-O binário gerado é `arcadeos/kernel8-32.img`.
-
-Para incluir o autoteste de extração ZIP (`SD:/roms/stored-test.zip`) no boot:
-
-```bash
-make clean && make SELFTEST=1
-```
-
-### 4. Preparar o cartão SD
-
-Copie para a partição FAT32 de boot do Raspberry Pi 3B:
-- Os arquivos de firmware do Raspberry Pi (`bootcode.bin`, `start.elf`, `fixup.dat` — disponíveis em `circle/boot/`).
-- `arcadeos/kernel8-32.img`
-- `arcadeos/config.txt`
-
-## Licença
-
-Este projeto faz link estático com o Circle e é distribuído sob a licença **GNU General Public License v3.0** — veja [LICENSE](LICENSE).
+This project statically links against [Circle](https://github.com/rsta2/circle) and is distributed under the **GNU General Public License v3.0** — see [LICENSE](LICENSE).
