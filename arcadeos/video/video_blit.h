@@ -180,7 +180,8 @@ static inline void FilterHorizontalRow(
     u16 *pOut,
     const u16 *pSrcRow,
     const TBlitCache *pCache,
-    boolean bSwapRB)
+    boolean bSwapRB,
+    boolean bApplyCRTMask = FALSE)
 {
     unsigned nScaledW = pCache->nScaledW;
     const u16 *pX0 = pCache->SrcX;
@@ -196,6 +197,14 @@ static inline void FilterHorizontalRow(
         const uint16x8_t vGMask = vdupq_n_u16(0x003Fu);
         const uint16x8_t vBMask = vdupq_n_u16(0x001Fu);
         const uint16x8_t v32    = vdupq_n_u16(32u);
+        // Subtle 2-column aperture-grille mask baked once per source row (~224x/frame
+        // instead of 768x/frame), avoiding a second pass over the full output frame.
+        static const uint16_t s_MaskR[8] __attribute__((aligned(16))) =
+            { 32u, 29u, 32u, 29u, 32u, 29u, 32u, 29u };
+        static const uint16_t s_MaskG[8] __attribute__((aligned(16))) =
+            { 29u, 32u, 29u, 32u, 29u, 32u, 29u, 32u };
+        const uint16x8_t vMR = vld1q_u16(s_MaskR);
+        const uint16x8_t vMG = vld1q_u16(s_MaskG);
 
         for (; x + 8u <= nScaledW; x += 8u)
         {
@@ -225,6 +234,13 @@ static inline void FilterHorizontalRow(
             uint16x8_t rg = vshrq_n_u16(vmlaq_u16(vmulq_u16(ag, wInv), bg, w), 5);
             uint16x8_t rb = vshrq_n_u16(vmlaq_u16(vmulq_u16(ab, wInv), bb, w), 5);
 
+            if (bApplyCRTMask)
+            {
+                rr = vshrq_n_u16(vmulq_u16(rr, vMR), 5);
+                rg = vshrq_n_u16(vmulq_u16(rg, vMG), 5);
+                rb = vshrq_n_u16(vmulq_u16(rb, vMR), 5);
+            }
+
             uint16x8_t out = vorrq_u16(vorrq_u16(vshlq_n_u16(rr, 11), vshlq_n_u16(rg, 5)), rb);
             vst1q_u16(pOut + x, out);
         }
@@ -234,7 +250,22 @@ static inline void FilterHorizontalRow(
             u32 w = pFX[x];
             u32 ea = ExpandRGB565(pSrcRow[pX0[x]]);
             u32 eb = ExpandRGB565(pSrcRow[pX1[x]]);
-            pOut[x] = PackRGB565((ea * (32u - w) + eb * w) >> 5);
+            u16 c = PackRGB565((ea * (32u - w) + eb * w) >> 5);
+            if (bApplyCRTMask)
+            {
+                u32 r = (c >> 11) & 0x1Fu;
+                u32 g = (c >> 5) & 0x3Fu;
+                u32 b = c & 0x1Fu;
+                if ((x & 1u) == 0u)
+                    g = (g * 29u) >> 5;
+                else
+                {
+                    r = (r * 29u) >> 5;
+                    b = (b * 29u) >> 5;
+                }
+                c = (u16) ((r << 11) | (g << 5) | b);
+            }
+            pOut[x] = c;
         }
     }
     else
@@ -291,63 +322,78 @@ static inline void BlendRowRGB565(
         pOut[x] = LerpRGB565(pRow0[x], pRow1[x], wY);
 }
 
-// crt-pi inspired scanline + subtle alternating aperture-grille mask in NEON.
-// Keeps colors vivid on modern TVs while preserving authentic arcade scanlines.
-static inline void ApplyCRTScanlineRGB565(
+// Uniform NEON scanline darkening (aperture-grille mask is already baked once per
+// source row inside FilterHorizontalRow). No stack loads, pure register math.
+static inline void ScaleRowRGB565(
     u16 *pOut,
     const u16 *pRow,
     unsigned nCount,
-    unsigned nScanW)
+    u32 nScanW)
 {
-    unsigned nAltW = (nScanW * 29u) >> 5;
-    if (nAltW == 0u) nAltW = 1u;
-
     unsigned x = 0;
 #if defined(__ARM_NEON)
+    const uint16_t s = (uint16_t) nScanW;
     const uint16x8_t vGMask = vdupq_n_u16(0x003Fu);
     const uint16x8_t vBMask = vdupq_n_u16(0x001Fu);
-    const uint16_t aR[8] __attribute__((aligned(16))) =
-        { (uint16_t) nScanW, (uint16_t) nAltW, (uint16_t) nScanW, (uint16_t) nAltW,
-          (uint16_t) nScanW, (uint16_t) nAltW, (uint16_t) nScanW, (uint16_t) nAltW };
-    const uint16_t aG[8] __attribute__((aligned(16))) =
-        { (uint16_t) nAltW, (uint16_t) nScanW, (uint16_t) nAltW, (uint16_t) nScanW,
-          (uint16_t) nAltW, (uint16_t) nScanW, (uint16_t) nAltW, (uint16_t) nScanW };
-    const uint16x8_t vMR = vld1q_u16(aR);
-    const uint16x8_t vMG = vld1q_u16(aG);
 
     for (; x + 8u <= nCount; x += 8u)
     {
         uint16x8_t c = vld1q_u16(pRow + x);
-        uint16x8_t r = vshrq_n_u16(c, 11);
-        uint16x8_t g = vandq_u16(vshrq_n_u16(c, 5), vGMask);
-        uint16x8_t b = vandq_u16(c, vBMask);
-
-        r = vshrq_n_u16(vmulq_u16(r, vMR), 5);
-        g = vshrq_n_u16(vmulq_u16(g, vMG), 5);
-        b = vshrq_n_u16(vmulq_u16(b, vMR), 5);
-
+        uint16x8_t r = vshrq_n_u16(vmulq_n_u16(vshrq_n_u16(c, 11), s), 5);
+        uint16x8_t g = vshrq_n_u16(vmulq_n_u16(vandq_u16(vshrq_n_u16(c, 5), vGMask), s), 5);
+        uint16x8_t b = vshrq_n_u16(vmulq_n_u16(vandq_u16(c, vBMask), s), 5);
         vst1q_u16(pOut + x, vorrq_u16(vorrq_u16(vshlq_n_u16(r, 11), vshlq_n_u16(g, 5)), b));
     }
 #endif
     for (; x < nCount; x++)
     {
-        u16 c = pRow[x];
-        u32 r = (c >> 11) & 0x1Fu;
-        u32 g = (c >> 5) & 0x3Fu;
-        u32 b = c & 0x1Fu;
-        if ((x & 1u) == 0u)
-        {
-            r = (r * nScanW) >> 5;
-            g = (g * nAltW) >> 5;
-            b = (b * nScanW) >> 5;
-        }
-        else
-        {
-            r = (r * nAltW) >> 5;
-            g = (g * nScanW) >> 5;
-            b = (b * nAltW) >> 5;
-        }
-        pOut[x] = (u16) ((r << 11) | (g << 5) | b);
+        u32 e = ExpandRGB565(pRow[x]);
+        pOut[x] = PackRGB565((e * nScanW) >> 5);
+    }
+}
+
+// Single fused NEON pass for vertical blend + CRT scanline darkening.
+// Max intermediate green: 63 * 32 * 32 = 64,512 <= 65,535 (exact in uint16_t!).
+static inline void BlendAndScaleRowRGB565(
+    u16 *pOut,
+    const u16 *pRow0,
+    const u16 *pRow1,
+    unsigned nCount,
+    u32 wY,
+    u32 nScanW)
+{
+    unsigned x = 0;
+#if defined(__ARM_NEON)
+    const uint16_t w = (uint16_t) wY;
+    const uint16_t wInv = (uint16_t) (32u - wY);
+    const uint16_t s = (uint16_t) nScanW;
+    const uint16x8_t vGMask = vdupq_n_u16(0x003Fu);
+    const uint16x8_t vBMask = vdupq_n_u16(0x001Fu);
+
+    for (; x + 8u <= nCount; x += 8u)
+    {
+        uint16x8_t a = vld1q_u16(pRow0 + x);
+        uint16x8_t b = vld1q_u16(pRow1 + x);
+
+        uint16x8_t ar = vshrq_n_u16(a, 11);
+        uint16x8_t ag = vandq_u16(vshrq_n_u16(a, 5), vGMask);
+        uint16x8_t ab = vandq_u16(a, vBMask);
+
+        uint16x8_t br = vshrq_n_u16(b, 11);
+        uint16x8_t bg = vandq_u16(vshrq_n_u16(b, 5), vGMask);
+        uint16x8_t bb = vandq_u16(b, vBMask);
+
+        uint16x8_t rr = vshrq_n_u16(vmulq_n_u16(vmlaq_n_u16(vmulq_n_u16(ar, wInv), br, w), s), 10);
+        uint16x8_t rg = vshrq_n_u16(vmulq_n_u16(vmlaq_n_u16(vmulq_n_u16(ag, wInv), bg, w), s), 10);
+        uint16x8_t rb = vshrq_n_u16(vmulq_n_u16(vmlaq_n_u16(vmulq_n_u16(ab, wInv), bb, w), s), 10);
+
+        vst1q_u16(pOut + x, vorrq_u16(vorrq_u16(vshlq_n_u16(rr, 11), vshlq_n_u16(rg, 5)), rb));
+    }
+#endif
+    for (; x < nCount; x++)
+    {
+        u32 e = (ExpandRGB565(pRow0[x]) * (32u - wY) + ExpandRGB565(pRow1[x]) * wY) >> 5;
+        pOut[x] = PackRGB565((e * nScanW) >> 5);
     }
 }
 
@@ -457,7 +503,7 @@ static inline void BlitRGB565Fast(
             }
             else
             {
-                FilterHorizontalRow(pActive0, pSrc + y0 * nSrcPitchPixels, pCache, bSwapRB);
+                FilterHorizontalRow(pActive0, pSrc + y0 * nSrcPitchPixels, pCache, bSwapRB, bCRT);
                 nCachedY0 = y0;
             }
         }
@@ -470,7 +516,7 @@ static inline void BlitRGB565Fast(
             }
             else
             {
-                FilterHorizontalRow(pActive1, pSrc + y1 * nSrcPitchPixels, pCache, bSwapRB);
+                FilterHorizontalRow(pActive1, pSrc + y1 * nSrcPitchPixels, pCache, bSwapRB, bCRT);
                 nCachedY1 = y1;
             }
         }
@@ -479,14 +525,31 @@ static inline void BlitRGB565Fast(
         {
             unsigned nDist = (nFracY <= 16u) ? nFracY : (32u - nFracY);
             unsigned nScanW = s_CRTScanW[nDist];
-            const u16 *pBaseRow = (wY == 0u || y0 == y1) ? pActive0 : pActive1;
-            if (wY != 0u && wY != 32u && y0 != y1)
+            if (wY == 0u || y0 == y1)
             {
-                BlendRowRGB565(pRowBuf, pActive0, pActive1, nScaledW, wY);
-                pBaseRow = pRowBuf;
+                if (nScanW == 32u)
+                    memcpy(pDstRow, pActive0, nRowBytes);
+                else
+                {
+                    ScaleRowRGB565(pRowBuf, pActive0, nScaledW, nScanW);
+                    memcpy(pDstRow, pRowBuf, nRowBytes);
+                }
             }
-            ApplyCRTScanlineRGB565(pRowBuf, pBaseRow, nScaledW, nScanW);
-            memcpy(pDstRow, pRowBuf, nRowBytes);
+            else if (wY == 32u)
+            {
+                if (nScanW == 32u)
+                    memcpy(pDstRow, pActive1, nRowBytes);
+                else
+                {
+                    ScaleRowRGB565(pRowBuf, pActive1, nScaledW, nScanW);
+                    memcpy(pDstRow, pRowBuf, nRowBytes);
+                }
+            }
+            else
+            {
+                BlendAndScaleRowRGB565(pRowBuf, pActive0, pActive1, nScaledW, wY, nScanW);
+                memcpy(pDstRow, pRowBuf, nRowBytes);
+            }
         }
         else if (wY == 0u || y0 == y1)
         {

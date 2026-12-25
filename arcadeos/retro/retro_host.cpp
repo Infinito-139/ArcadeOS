@@ -1071,6 +1071,17 @@ void CRetroHost::ConvertAndBlitFrame(
     boolean bDrawExit = FALSE;
     boolean bClearTop = FALSE;
 
+    // Use the exact per-game display aspect ratio reported by mame2003-plus
+    // (e.g. 3:4 for vertical games like Pac-Man, 4:3 for standard horizontal).
+    unsigned nAspectNum = 4u;
+    unsigned nAspectDen = 3u;
+    float fAR = m_AVInfo.geometry.aspect_ratio;
+    if (fAR > 0.1f && fAR < 10.0f)
+    {
+        nAspectNum = (unsigned) (fAR * 1000.0f + 0.5f);
+        nAspectDen = 1000u;
+    }
+
 #ifdef ARM_ALLOW_MULTI_CORE
     if (m_pVideoWorker != 0 && m_pVideoWorker->IsRunning())
     {
@@ -1141,6 +1152,8 @@ void CRetroHost::ConvertAndBlitFrame(
         Job.bClearTopStrip = bClearTop;
         Job.nSrcW = nCopyW;
         Job.nSrcH = nCopyH;
+        Job.nAspectNum = nAspectNum;
+        Job.nAspectDen = nAspectDen;
         Job.nFilter = (unsigned) m_VideoFilter;
         Job.bSwapRB = m_bSwapRB;
         Job.bDrawExitBar = bDrawExit;
@@ -1163,8 +1176,8 @@ void CRetroHost::ConvertAndBlitFrame(
         m_bNeedClearBothPages = FALSE;
     }
 
-    // Force authentic 4:3 arcade CRT aspect ratio.
-    BlitCachePrepare(&s_BlitCache, nWidth, nHeight, nDstW, nDstH, 4, 3, (unsigned) m_VideoFilter);
+    // Use the exact per-game display aspect ratio reported by the core.
+    BlitCachePrepare(&s_BlitCache, nWidth, nHeight, nDstW, nDstH, nAspectNum, nAspectDen, (unsigned) m_VideoFilter);
 
     u8 *pPageBase = pFBBase + m_nFBPage * nDstH * nPitch;
     unsigned nBlitStart = (m_pTimer != 0) ? m_pTimer->GetClockTicks() : 0;
@@ -1220,7 +1233,7 @@ void CRetroHost::ConvertAndBlitFrame(
             }
         }
 
-        BlitCachePrepare(&s_BlitCache, nCopyW, nCopyH, nDstW, nDstH, 4, 3, (unsigned) m_VideoFilter);
+        BlitCachePrepare(&s_BlitCache, nCopyW, nCopyH, nDstW, nDstH, nAspectNum, nAspectDen, (unsigned) m_VideoFilter);
         BlitRGB565Fast(
             pPageBase,
             nPitch,

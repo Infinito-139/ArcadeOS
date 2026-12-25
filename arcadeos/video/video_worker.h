@@ -29,6 +29,8 @@ struct TVideoJob
 
     unsigned nSrcW;
     unsigned nSrcH;
+    unsigned nAspectNum;
+    unsigned nAspectDen;
     unsigned nFilter;
     boolean bSwapRB;
     boolean bDrawExitBar;

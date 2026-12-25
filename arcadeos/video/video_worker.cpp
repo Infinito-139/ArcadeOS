@@ -203,14 +203,16 @@ void CVideoWorker::Run(unsigned nCore)
                 }
             }
 
+            unsigned nAspectNum = (Job.nAspectNum > 0u && Job.nAspectDen > 0u) ? Job.nAspectNum : 4u;
+            unsigned nAspectDen = (Job.nAspectNum > 0u && Job.nAspectDen > 0u) ? Job.nAspectDen : 3u;
             BlitCachePrepare(
                 &s_WorkerBlitCache,
                 Job.nSrcW,
                 Job.nSrcH,
                 Job.nDstW,
                 Job.nDstH,
-                4,
-                3,
+                nAspectNum,
+                nAspectDen,
                 Job.nFilter);
 
             u8 *pPageBase = Job.pFBBase + nPage * Job.nDstH * Job.nDstPitch;
